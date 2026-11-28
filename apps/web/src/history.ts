@@ -21,6 +21,66 @@ export type HistoryWindowId = (typeof HISTORY_WINDOWS)[number]['id']
 export const MAX_HISTORY_MS = 24 * 60 * 60 * 1000
 export const RECENT_FULL_MS = 30 * 60 * 1000
 export const OLDER_BUCKET_MS = 30 * 1000
+export const BLE_STALE_GAP_MS = 30 * 1000
+
+export type HistoryChannel = 'food_core' | 'ambient'
+
+export function buildProbeSeriesData(
+  snapshots: Snapshot[],
+  probeId: string,
+  channel: HistoryChannel,
+  unit: 'C' | 'F',
+  options: {
+    saved?: boolean
+    recentCutoff?: number
+    stride?: number
+    bucketSeconds?: number
+  } = {},
+): [number, number | null][] {
+  const { saved = false, recentCutoff = 0, stride = 1, bucketSeconds = 2 } = options
+  const points: [number, number | null][] = []
+  let lastValidTs: number | undefined
+  let hasBreak = false
+
+  for (const snapshot of snapshots) {
+    const snapshotTs = Date.parse(snapshot.observed_at)
+    const reading = snapshot.readings.find((entry) => (
+      entry.probe_id === probeId && entry.sensor_type === channel
+    ))
+    if (!reading) continue
+
+    const measuredTs = Date.parse(reading.measured_at)
+    const timestamp = Number.isFinite(measuredTs) ? measuredTs : snapshotTs
+    if (!Number.isFinite(timestamp)) continue
+
+    if (reading.quality !== 'valid' || reading.temperature_c == null) {
+      if (lastValidTs !== undefined && !hasBreak) {
+        points.push([Math.max(lastValidTs + 1, snapshotTs), null])
+        hasBreak = true
+      }
+      continue
+    }
+
+    if (lastValidTs !== undefined && timestamp <= lastValidTs) continue
+
+    const value = Number((unit === 'F' ? reading.temperature_c * 9 / 5 + 32 : reading.temperature_c).toFixed(1))
+    if (lastValidTs !== undefined && !hasBreak) {
+      const cadence = !saved && lastValidTs < recentCutoff ? OLDER_BUCKET_MS : 2000
+      const serverGap = !saved ? bucketSeconds * 1000 * 3 : 6000
+      const baseGap = snapshot.source === 'ble' || snapshot.device_id === 'simulated-relay' ? BLE_STALE_GAP_MS : 6000
+      const gapLimit = saved ? baseGap : Math.max(baseGap, serverGap, cadence * stride * 3)
+      if (timestamp - lastValidTs > gapLimit) {
+        points.push([timestamp - 1, null])
+      }
+    }
+
+    points.push([timestamp, value])
+    lastValidTs = timestamp
+    hasBreak = false
+  }
+
+  return points
+}
 
 export function recordSnapshot(history: Snapshot[], snapshot: Snapshot): Snapshot[] {
   const timestamp = Date.parse(snapshot.observed_at)

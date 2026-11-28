@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  HISTORY_WINDOWS, MAX_HISTORY_MS, formatHistorySpan, mergeHistoryWindow, recordSnapshot,
+  HISTORY_WINDOWS, MAX_HISTORY_MS, buildProbeSeriesData, formatHistorySpan, mergeHistoryWindow, recordSnapshot,
 } from './history.ts'
-import type { Snapshot } from './telemetry.ts'
+import type { Reading, Snapshot } from './telemetry.ts'
 
 function snapshot(seconds: number, device_id = 'simulated-cq60'): Snapshot {
   return {
@@ -62,4 +62,90 @@ test('exposes requested time windows, ignores out-of-window samples, and formats
   assert.equal(formatHistorySpan(12 * 60 * 1000), '12m')
   assert.equal(formatHistorySpan(75 * 60 * 1000), '1h 15m')
   assert.equal(formatHistorySpan(2 * 60 * 60 * 1000), '2h')
+})
+
+function reading(probe_id: string, seconds: number, temperature_c: number | null, quality: Reading['quality'] = 'valid'): Reading {
+  return {
+    probe_id,
+    sensor_id: `${probe_id}/food_temperature`,
+    sensor_type: 'food_core',
+    sensor_index: null,
+    temperature_c,
+    measured_at: new Date(seconds * 1000).toISOString(),
+    quality,
+  }
+}
+
+test('builds continuous per-probe series across interleaved probe snapshots and breaks on real gaps', () => {
+  const interleaved: Snapshot[] = [
+    {
+      source: 'ble', device_id: 'ble-relay',
+      observed_at: new Date(2000).toISOString(),
+      probes: [{ id: 'p1', name: 'Probe 1' }, { id: 'p2', name: 'Probe 2' }],
+      readings: [reading('p1', 2, 21.0)],
+    },
+    {
+      // Snapshot containing only Probe 2 (or a bucket where only Probe 2 landed)
+      source: 'ble', device_id: 'ble-relay',
+      observed_at: new Date(4000).toISOString(),
+      probes: [{ id: 'p1', name: 'Probe 1' }, { id: 'p2', name: 'Probe 2' }],
+      readings: [reading('p2', 4, 25.0)],
+    },
+    {
+      // Live poll where Probe 1 has the same measured_at as t=2s while Probe 2 updated at t=6s
+      source: 'ble', device_id: 'ble-relay',
+      observed_at: new Date(6000).toISOString(),
+      probes: [{ id: 'p1', name: 'Probe 1' }, { id: 'p2', name: 'Probe 2' }],
+      readings: [reading('p1', 2, 21.0), reading('p2', 6, 25.0)],
+    },
+    {
+      // Probe 1 reports again at t=10s (8s after t=2s, within 30s BLE staleness window)
+      source: 'ble', device_id: 'ble-relay',
+      observed_at: new Date(10000).toISOString(),
+      probes: [{ id: 'p1', name: 'Probe 1' }, { id: 'p2', name: 'Probe 2' }],
+      readings: [reading('p1', 10, 21.0)],
+    },
+    {
+      // Probe 1 disconnects and reports again 45s later (exceeds 30s BLE gap threshold)
+      source: 'ble', device_id: 'ble-relay',
+      observed_at: new Date(55000).toISOString(),
+      probes: [{ id: 'p1', name: 'Probe 1' }, { id: 'p2', name: 'Probe 2' }],
+      readings: [reading('p1', 55, 22.0)],
+    },
+  ]
+
+  assert.deepEqual(buildProbeSeriesData(interleaved, 'p1', 'food_core', 'C'), [
+    [2000, 21.0],
+    [10000, 21.0],
+    [54999, null],
+    [55000, 22.0],
+  ])
+
+  // Explicit missing/stale reading still inserts a break
+  const withMissing: Snapshot[] = [
+    {
+      source: 'ble', device_id: 'ble-relay',
+      observed_at: new Date(2000).toISOString(),
+      probes: [{ id: 'p1', name: 'Probe 1' }],
+      readings: [reading('p1', 2, 21.0)],
+    },
+    {
+      source: 'ble', device_id: 'ble-relay',
+      observed_at: new Date(4000).toISOString(),
+      probes: [{ id: 'p1', name: 'Probe 1' }],
+      readings: [reading('p1', 4, null, 'missing')],
+    },
+    {
+      source: 'ble', device_id: 'ble-relay',
+      observed_at: new Date(6000).toISOString(),
+      probes: [{ id: 'p1', name: 'Probe 1' }],
+      readings: [reading('p1', 6, 21.5)],
+    },
+  ]
+
+  assert.deepEqual(buildProbeSeriesData(withMissing, 'p1', 'food_core', 'C'), [
+    [2000, 21.0],
+    [4000, null],
+    [6000, 21.5],
+  ])
 })
