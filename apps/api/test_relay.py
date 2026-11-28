@@ -124,3 +124,33 @@ class RelayTests(IsolatedAsyncioTestCase):
         async with self.client_for("ble") as live:
             empty = (await live.get("/api/v1/telemetry/history?window_seconds=3600")).json()
             self.assertEqual(empty["snapshots"], [])
+
+    async def test_telemetry_history_fills_up_to_two_missed_buckets_only(self):
+        # Align base to an even 2-second bucket boundary inside the last minute.
+        now_ts = int(datetime.now(UTC).timestamp()) // 2 * 2 - 30
+        # Buckets: 0 (10.0C), 2 (20.0C -> 1 missed bucket: 1),
+        # 5 (50.0C -> 2 missed buckets: 3 and 4),
+        # 9 (90.0C -> 3 missed buckets: 6, 7, 8 - should NOT be filled).
+        samples = ((0, 10.0), (2, 20.0), (5, 50.0), (9, 90.0))
+        for bucket_offset, temp in samples:
+            measured_at = datetime.fromtimestamp(now_ts + bucket_offset * 2, UTC).isoformat()
+            self.assertEqual((await self.post({
+                "sample_id": str(uuid4()), "probe_id": "probe-1", "measured_at": measured_at,
+                "simulated": True, "values": {"food_temperature": temp},
+            })).status_code, 200)
+
+        history = (await self.client.get("/api/v1/telemetry/history?window_seconds=600")).json()
+        by_bucket = {
+            (int(datetime.fromisoformat(snap["observed_at"]).timestamp()) - now_ts) // 2:
+            snap["readings"][0]["temperature_c"]
+            for snap in history["snapshots"]
+        }
+        self.assertEqual(by_bucket, {
+            0: 10.0,
+            1: 10.0,  # 1 missed bucket filled from previous (bucket 0)
+            2: 20.0,
+            3: 20.0,  # first of 2 missed buckets filled from previous (bucket 2)
+            4: 50.0,  # second of 2 missed buckets filled from next (bucket 5)
+            5: 50.0,
+            9: 90.0,  # 3 missed buckets (6, 7, 8) left empty
+        })

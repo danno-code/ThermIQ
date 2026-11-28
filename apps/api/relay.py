@@ -168,6 +168,7 @@ class RelayStore:
             """, (self.simulated, cutoff.isoformat(timespec="microseconds"))).fetchall()
 
         buckets: dict[int, dict[tuple[str, str], tuple[datetime, datetime, float]]] = {}
+        channel_buckets: dict[tuple[str, str], list[int]] = {}
         known_probes: dict[str, Probe] = {}
         for probe_id, channel, measured, received, value in rows:
             measured_at = datetime.fromisoformat(measured)
@@ -175,9 +176,27 @@ class RelayStore:
                 continue
             known_probes.setdefault(probe_id, Probe(id=probe_id, name=probe_id))
             bucket_id = int(measured_at.timestamp() // bucket_seconds)
-            buckets.setdefault(bucket_id, {})[(probe_id, channel)] = (
+            key = (probe_id, channel)
+            if key not in buckets.get(bucket_id, {}):
+                channel_buckets.setdefault(key, []).append(bucket_id)
+            buckets.setdefault(bucket_id, {})[key] = (
                 measured_at, datetime.fromisoformat(received), float(value),
             )
+
+        for key, bucket_ids in channel_buckets.items():
+            for previous_id, next_id in zip(bucket_ids, bucket_ids[1:]):
+                gap = next_id - previous_id - 1
+                if gap == 1:
+                    _, received_at, value = buckets[previous_id][key]
+                    filled_at = datetime.fromtimestamp((previous_id + 1) * bucket_seconds, UTC)
+                    buckets.setdefault(previous_id + 1, {})[key] = (filled_at, received_at, value)
+                elif gap == 2:
+                    _, prev_received, prev_value = buckets[previous_id][key]
+                    first_at = datetime.fromtimestamp((previous_id + 1) * bucket_seconds, UTC)
+                    buckets.setdefault(previous_id + 1, {})[key] = (first_at, prev_received, prev_value)
+                    _, next_received, next_value = buckets[next_id][key]
+                    second_at = datetime.fromtimestamp((previous_id + 2) * bucket_seconds, UTC)
+                    buckets.setdefault(previous_id + 2, {})[key] = (second_at, next_received, next_value)
 
         device = "simulated-relay" if self.simulated else "ble-relay"
         source = "simulator" if self.simulated else "ble"
