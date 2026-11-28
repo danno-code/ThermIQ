@@ -28,6 +28,11 @@ article:nth-child(2) { border-top-color: #8eb9ff; }
 article:nth-child(3) { border-top-color: #e5a2f5; }
 article:nth-child(4) { border-top-color: #ffbe76; }
 h2 { margin: 0 0 20px; font-size: 1.1rem; }
+.probe-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 0 0 20px; }
+.probe-header h2 { margin: 0; }
+.battery-badge { display: inline-flex; align-items: center; gap: 5px; font-size: 0.85rem; font-weight: 600; font-variant-numeric: tabular-nums; color: #9ff4e3; border: 1px solid #3f786d; border-radius: 999px; padding: 3px 9px; white-space: nowrap; }
+.battery-badge.battery-low { color: #ffd3bc; border-color: #d97757; background: rgba(217, 119, 87, 0.14); }
+.battery-badge.battery-stale { color: #9fb0c0; border-color: #455462; }
 dl, dd { margin: 0; }
 dl > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin: 10px 0; }
 dt { color: #c0cbd6; }
