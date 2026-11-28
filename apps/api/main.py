@@ -161,7 +161,12 @@ def create_app(mode: str | None = None, *, scanner_factory=None) -> FastAPI:
     ) -> RelayHistory:
         if store is None:
             return RelayHistory(snapshots=[], bucket_seconds=2, window_seconds=window_seconds)
-        return await run_in_threadpool(store.history, window_seconds)
+        def load_history() -> RelayHistory:
+            history = store.history(window_seconds)
+            if not history.snapshots:
+                return history
+            return history.model_copy(update={"snapshots": [probes.apply(item) for item in history.snapshots]})
+        return await run_in_threadpool(load_history)
 
     @app.get("/api/v1/sessions")
     def list_sessions() -> list[CookSession]:
