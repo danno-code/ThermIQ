@@ -125,13 +125,21 @@ class RelayTests(IsolatedAsyncioTestCase):
             empty = (await live.get("/api/v1/telemetry/history?window_seconds=3600")).json()
             self.assertEqual(empty["snapshots"], [])
 
-    async def test_telemetry_history_fills_up_to_two_missed_buckets_only(self):
-        # Align base to an even 2-second bucket boundary inside the last minute.
-        now_ts = int(datetime.now(UTC).timestamp()) // 2 * 2 - 30
-        # Buckets: 0 (10.0C), 2 (20.0C -> 1 missed bucket: 1),
-        # 5 (50.0C -> 2 missed buckets: 3 and 4),
-        # 9 (90.0C -> 3 missed buckets: 6, 7, 8 - should NOT be filled).
-        samples = ((0, 10.0), (2, 20.0), (5, 50.0), (9, 90.0))
+    async def test_telemetry_history_fills_up_to_four_missed_buckets_only(self):
+        # Align base to an even 2-second bucket boundary inside the last two minutes.
+        now_ts = int(datetime.now(UTC).timestamp()) // 2 * 2 - 90
+        # Buckets:
+        # 0 (10.0C) -> 2 (20.0C): 1 missed bucket (1 -> 10.0)
+        # 2 (20.0C) -> 5 (50.0C): 2 missed buckets (3 -> 20.0, 4 -> 50.0)
+        # 5 (50.0C) -> 9 (70.0C): 3 missed buckets, different ends (6,7,8 -> 60.0)
+        # 9 (70.0C) -> 13 (70.0C): 3 missed buckets, equal ends (10,11,12 -> 70.0)
+        # 13 (70.0C) -> 18 (90.0C): 4 missed buckets, different ends (14 -> 70.0, 15,16 -> 80.0, 17 -> 90.0)
+        # 18 (90.0C) -> 23 (90.0C): 4 missed buckets, equal ends (19,20,21,22 -> 90.0)
+        # 23 (90.0C) -> 29 (95.0C): 5 missed buckets (24..28 -> left empty)
+        samples = (
+            (0, 10.0), (2, 20.0), (5, 50.0), (9, 70.0),
+            (13, 70.0), (18, 90.0), (23, 90.0), (29, 95.0),
+        )
         for bucket_offset, temp in samples:
             measured_at = datetime.fromtimestamp(now_ts + bucket_offset * 2, UTC).isoformat()
             self.assertEqual((await self.post({
@@ -152,5 +160,13 @@ class RelayTests(IsolatedAsyncioTestCase):
             3: 20.0,  # first of 2 missed buckets filled from previous (bucket 2)
             4: 50.0,  # second of 2 missed buckets filled from next (bucket 5)
             5: 50.0,
-            9: 90.0,  # 3 missed buckets (6, 7, 8) left empty
+            6: 60.0, 7: 60.0, 8: 60.0,  # 3 missed buckets averaged between 50.0 and 70.0
+            9: 70.0,
+            10: 70.0, 11: 70.0, 12: 70.0,  # 3 missed buckets with equal ends
+            13: 70.0,
+            14: 70.0, 15: 80.0, 16: 80.0, 17: 90.0,  # 4 missed buckets: edges hold, middle averaged
+            18: 90.0,
+            19: 90.0, 20: 90.0, 21: 90.0, 22: 90.0,  # 4 missed buckets with equal ends
+            23: 90.0,
+            29: 95.0,  # 5 missed buckets (24..28) left empty
         })

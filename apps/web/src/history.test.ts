@@ -148,4 +148,32 @@ test('builds continuous per-probe series across interleaved probe snapshots and 
     [4000, null],
     [6000, 21.5],
   ])
+  // Non-BLE/saved cadence tolerates up to 4 missed 2s intervals (10s) and breaks at 5+ (12s)
+  const shortAndLongGaps: Snapshot[] = [
+    {
+      source: 'simulator', device_id: 'simulated-cq60',
+      observed_at: new Date(2000).toISOString(),
+      probes: [{ id: 'p1', name: 'Probe 1' }],
+      readings: [reading('p1', 2, 21.0)],
+    },
+    {
+      source: 'simulator', device_id: 'simulated-cq60',
+      observed_at: new Date(12000).toISOString(),
+      probes: [{ id: 'p1', name: 'Probe 1' }],
+      readings: [reading('p1', 12, 22.0)],
+    },
+    {
+      source: 'simulator', device_id: 'simulated-cq60',
+      observed_at: new Date(24000).toISOString(),
+      probes: [{ id: 'p1', name: 'Probe 1' }],
+      readings: [reading('p1', 24, 23.0)],
+    },
+  ]
+
+  assert.deepEqual(buildProbeSeriesData(shortAndLongGaps, 'p1', 'food_core', 'C'), [
+    [2000, 21.0],
+    [12000, 22.0],
+    [23999, null],
+    [24000, 23.0],
+  ])
 })

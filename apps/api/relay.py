@@ -21,6 +21,32 @@ CHANNELS = {
 }
 
 
+def _gap_fill_entries(
+    gap: int,
+    prev_received: datetime,
+    prev_value: float,
+    next_received: datetime,
+    next_value: float,
+) -> list[tuple[datetime, float]]:
+    """Compute fill values for 1-4 consecutive missed buckets."""
+    mid_value = prev_value if prev_value == next_value else round((prev_value + next_value) / 2, 2)
+    mid_received = max(prev_received, next_received)
+    if gap == 1:
+        return [(prev_received, prev_value)]
+    if gap == 2:
+        return [(prev_received, prev_value), (next_received, next_value)]
+    if gap == 3:
+        return [(mid_received, mid_value)] * 3
+    if gap == 4:
+        return [
+            (prev_received, prev_value),
+            (mid_received, mid_value),
+            (mid_received, mid_value),
+            (next_received, next_value),
+        ]
+    return []
+
+
 class RelayValues(BaseModel):
     model_config = ConfigDict(extra="forbid")
     food_temperature: Temperature | None = None
@@ -189,17 +215,16 @@ class RelayStore:
         for key, bucket_ids in channel_buckets.items():
             for previous_id, next_id in zip(bucket_ids, bucket_ids[1:]):
                 gap = next_id - previous_id - 1
-                if gap == 1:
-                    _, received_at, value = buckets[previous_id][key]
-                    filled_at = datetime.fromtimestamp((previous_id + 1) * bucket_seconds, UTC)
-                    buckets.setdefault(previous_id + 1, {})[key] = (filled_at, received_at, value)
-                elif gap == 2:
-                    _, prev_received, prev_value = buckets[previous_id][key]
-                    first_at = datetime.fromtimestamp((previous_id + 1) * bucket_seconds, UTC)
-                    buckets.setdefault(previous_id + 1, {})[key] = (first_at, prev_received, prev_value)
-                    _, next_received, next_value = buckets[next_id][key]
-                    second_at = datetime.fromtimestamp((previous_id + 2) * bucket_seconds, UTC)
-                    buckets.setdefault(previous_id + 2, {})[key] = (second_at, next_received, next_value)
+                if not 1 <= gap <= 4:
+                    continue
+                _, prev_received, prev_value = buckets[previous_id][key]
+                _, next_received, next_value = buckets[next_id][key]
+                for offset, (received_at, value) in enumerate(
+                    _gap_fill_entries(gap, prev_received, prev_value, next_received, next_value),
+                    start=1,
+                ):
+                    filled_at = datetime.fromtimestamp((previous_id + offset) * bucket_seconds, UTC)
+                    buckets.setdefault(previous_id + offset, {})[key] = (filled_at, received_at, value)
 
         device = "simulated-relay" if self.simulated else "ble-relay"
         source = "simulator" if self.simulated else "ble"
