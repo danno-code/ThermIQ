@@ -158,7 +158,12 @@ std::string makePayload(const ScanEvent& reading, const timeval& now) {
         std::snprintf(uuid + offset, sizeof(uuid) - offset, "%02x", unsigned(random[index]));
         offset += 2;
     }
-    return thermiq::relayPayload(reading.address, reading.packet, uuid, timestamp);
+#ifdef THERMIQ_RELAY_INCLUDE_RSSI
+    const int* rssiPtr = &reading.rssi;
+#else
+    const int* rssiPtr = nullptr;
+#endif
+    return thermiq::relayPayload(reading.address, reading.packet, uuid, timestamp, rssiPtr);
 }
 
 void upload() {

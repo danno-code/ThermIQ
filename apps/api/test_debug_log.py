@@ -327,8 +327,10 @@ class DiagnosticScriptTests(TestCase):
             self.assertEqual(p2["temp_gaps"][0]["scope"], "single_probe_or_subset")
             self.assertEqual(p2["temp_gaps"][0]["concurrent_other_probes"], 1)
             self.assertTrue(any("BLE DROPOUTS" in f for f in p2["health_flags"]))
+            self.assertTrue(any("WEAK RSSI" in f for f in p2["health_flags"]))
             self.assertIn("NULL CHANNELS", p2["health_flags"])
             self.assertEqual(p2["rssi_dbm"]["avg"], -88.0)
+            self.assertEqual(p2["rssi_dbm"]["weak_count"], 10)
 
             terminal = diagnose.format_terminal_report(report, show_raw=True, tail=5)
             self.assertIn("Probe 2 (aa:bb:cc:dd:ee:02)", terminal)
