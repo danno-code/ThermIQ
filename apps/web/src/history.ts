@@ -66,9 +66,9 @@ export function buildProbeSeriesData(
     const value = Number((unit === 'F' ? reading.temperature_c * 9 / 5 + 32 : reading.temperature_c).toFixed(1))
     if (lastValidTs !== undefined && !hasBreak) {
       const cadence = !saved && lastValidTs < recentCutoff ? OLDER_BUCKET_MS : 2000
-      const serverGap = !saved ? bucketSeconds * 1000 * 3 : 6000
-      const baseGap = snapshot.source === 'ble' || snapshot.device_id === 'simulated-relay' ? BLE_STALE_GAP_MS : 6000
-      const gapLimit = saved ? baseGap : Math.max(baseGap, serverGap, cadence * stride * 3)
+      const serverGap = !saved ? bucketSeconds * 1000 * 5 : 10000
+      const baseGap = snapshot.source === 'ble' || snapshot.device_id === 'simulated-relay' ? BLE_STALE_GAP_MS : 10000
+      const gapLimit = saved ? baseGap : Math.max(baseGap, serverGap, cadence * stride * 5)
       if (timestamp - lastValidTs > gapLimit) {
         points.push([timestamp - 1, null])
       }
