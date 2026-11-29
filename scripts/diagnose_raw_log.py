@@ -151,6 +151,7 @@ def analyze_events(
     temp_gap_s: float = 4.5,
     status_gap_s: float = 20.0,
     lag_warn_ms: float = 1500.0,
+    rssi_warn_dbm: int = -85,
     bucket_s: int = 10,
     probe_names: dict[str, str] | None = None,
     parse_errors: int = 0,
@@ -168,6 +169,7 @@ def analyze_events(
             "temp_gap_threshold_s": temp_gap_s,
             "status_gap_threshold_s": status_gap_s,
             "lag_warn_ms": lag_warn_ms,
+            "rssi_warn_dbm": rssi_warn_dbm,
             "sources": [],
             "simulated_any": False,
             "outcomes": {},
@@ -203,6 +205,7 @@ def analyze_events(
             "temp_gap_threshold_s": temp_gap_s,
             "status_gap_threshold_s": status_gap_s,
             "lag_warn_ms": lag_warn_ms,
+            "rssi_warn_dbm": rssi_warn_dbm,
             "sources": [],
             "simulated_any": False,
             "outcomes": {},
@@ -336,6 +339,7 @@ def analyze_events(
             for item in items
             if isinstance(item.get("rssi_dbm"), int) and not isinstance(item.get("rssi_dbm"), bool)
         ]
+        weak_rssi_count = sum(1 for rssi in rssis if rssi < rssi_warn_dbm)
 
         channels: dict[str, dict[str, Any]] = {}
         for item in stored_items:
@@ -379,6 +383,8 @@ def analyze_events(
             flags.append(f"LATE START ({leading_silence_s:.1f}s)")
         if high_lag_count:
             flags.append(f"WIFI/QUEUE LAG ({high_lag_count}x)")
+        if weak_rssi_count:
+            flags.append(f"WEAK RSSI ({weak_rssi_count}x <{rssi_warn_dbm}dBm)")
         if retries:
             flags.append(f"RETRIES ({retries})")
         if errors:
@@ -424,6 +430,7 @@ def analyze_events(
                 "min": min(rssis) if rssis else None,
                 "avg": round(statistics.mean(rssis), 1) if rssis else None,
                 "max": max(rssis) if rssis else None,
+                "weak_count": weak_rssi_count,
             },
             "channels": channels,
             "health_flags": flags,
@@ -551,7 +558,9 @@ def format_terminal_report(
         lag = probe["ingest_delay_ms"]
         rssi = probe["rssi_dbm"]
         rssi_str = (
-            f"{rssi['min']}..{rssi['max']} dBm (avg {rssi['avg']})"
+            f"{rssi['min']}..{rssi['max']} dBm (avg {rssi['avg']}"
+            + (f", {rssi['weak_count']} weak" if rssi.get("weak_count") else "")
+            + ")"
             if rssi["count"] > 0
             else "n/a (not sent by relay)"
         )
@@ -681,7 +690,9 @@ def render_html_report(report: dict[str, Any]) -> str:
             f'<span class="badge {badge_cls}">{esc(flag)}</span>' for flag in probe["health_flags"]
         )
         rssi_html = (
-            f"{rssi['min']}..{rssi['max']} dBm (avg {rssi['avg']})"
+            f"{rssi['min']}..{rssi['max']} dBm (avg {rssi['avg']}"
+            + (f", {rssi['weak_count']} weak" if rssi.get("weak_count") else "")
+            + ")"
             if rssi["count"] > 0
             else "n/a (not in relay payload)"
         )
@@ -884,6 +895,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Flag upload delay > N milliseconds (default: 1500)",
     )
     parser.add_argument(
+        "--rssi-warn",
+        type=int,
+        default=-85,
+        help="Flag BLE RSSI < N dBm when reported (default: -85)",
+    )
+    parser.add_argument(
         "--bucket",
         type=int,
         default=10,
@@ -946,6 +963,7 @@ def main(argv: list[str] | None = None) -> int:
         temp_gap_s=args.temp_gap,
         status_gap_s=args.status_gap,
         lag_warn_ms=args.lag_warn_ms,
+        rssi_warn_dbm=args.rssi_warn,
         bucket_s=max(2, args.bucket),
         probe_names=probe_names,
         parse_errors=parse_errors,

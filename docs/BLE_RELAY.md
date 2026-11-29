@@ -55,9 +55,12 @@ produce four probes automatically.
 - The server accepts synthetic payloads only in `ble_simulator` mode. The hardware
   dashboard reads the separate hardware partition.
 - An optional integer `rssi_dbm` (`-127` to `20`) may be included alongside
-  `values` for relay link diagnostics. The USB bench scanner already captures
-  `rssi_dbm` from `NimBLEAdvertisedDevice::getRSSI()`, while the current
-  `m5stack-atom-relay` firmware omits it until a firmware update enables it.
+  `values` for relay link diagnostics, sourced from `NimBLEAdvertisedDevice::getRSSI()`
+  on the ATOM Lite. The default `m5stack-atom-relay` firmware omits it; build with
+  `-DTHERMIQ_RELAY_INCLUDE_RSSI` (or use `pio run -e m5stack-atom-relay-rssi`) to
+  include `rssi_dbm` in every relay POST. When `--debug storelog` is active, the
+  server automatically records `rssi_dbm` whenever present in the payload. Hardware
+  validation of `m5stack-atom-relay-rssi` is pending USB re-flash.
 
 The published parser documents these decoded keys and the division of CQ60 readings
 between temperature and status packets. ThermIQ tests use synthetic payloads.
