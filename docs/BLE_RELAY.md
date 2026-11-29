@@ -59,8 +59,9 @@ produce four probes automatically.
   on the ATOM Lite. The default `m5stack-atom-relay` firmware omits it; build with
   `-DTHERMIQ_RELAY_INCLUDE_RSSI` (or use `pio run -e m5stack-atom-relay-rssi`) to
   include `rssi_dbm` in every relay POST. When `--debug storelog` is active, the
-  server automatically records `rssi_dbm` whenever present in the payload. Hardware
-  validation of `m5stack-atom-relay-rssi` is pending USB re-flash.
+  server automatically records `rssi_dbm` whenever present in the payload. Verified
+  on M5Stack ATOM Lite hardware with three CQ60 probes (`rssi_dbm` logged alongside
+  temperatures over a 2-minute `--debug storelog` capture).
 
 The published parser documents these decoded keys and the division of CQ60 readings
 between temperature and status packets. ThermIQ tests use synthetic payloads.
