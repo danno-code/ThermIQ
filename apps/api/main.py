@@ -1,17 +1,22 @@
+import argparse
 import asyncio
 import logging
 import os
 import sqlite3
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from secrets import compare_digest
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.concurrency import run_in_threadpool
 
 from cook_reports import cook_reports_router
+from debug_log import RawTelemetryLogger, default_raw_log_path, parse_debug_flags
 from direct_ble import DirectBluetoothProvider
 from equipment import EquipmentStore, equipment_router
 from probes import ProbeStore, probes_router
@@ -27,16 +32,33 @@ from simulator import scenario_adapter
 from telemetry import TelemetrySnapshot
 
 
-def create_app(mode: str | None = None, *, scanner_factory=None) -> FastAPI:
+def create_app(
+    mode: str | None = None,
+    *,
+    scanner_factory=None,
+    debug: str | None = None,
+    raw_log_path: str | Path | None = None,
+) -> FastAPI:
     if mode is None:
         mode = os.getenv("THERMIQ_TELEMETRY_SOURCE", "simulator")
     if mode not in {"simulator", "ble", "ble_simulator", "ble_direct"}:
         raise ValueError("THERMIQ_TELEMETRY_SOURCE must be simulator, ble, ble_simulator or ble_direct")
 
+    debug_value = os.getenv("THERMIQ_DEBUG", "") if debug is None else debug
+    debug_flags = parse_debug_flags(debug_value)
+    raw_logger = RawTelemetryLogger(
+        raw_log_path or default_raw_log_path(),
+        enabled=("storelog" in debug_flags),
+    )
+
     sessions = SessionStore(os.getenv("THERMIQ_SESSION_DB", "sessions.sqlite3"))
     equipment = EquipmentStore(sessions.path)
     probes = ProbeStore(sessions.path)
-    direct = DirectBluetoothProvider(scanner_factory) if mode == "ble_direct" else None
+    direct = (
+        DirectBluetoothProvider(scanner_factory, raw_logger=raw_logger)
+        if mode == "ble_direct"
+        else None
+    )
 
     async def latest_snapshot() -> TelemetrySnapshot:
         if simulator is not None:
@@ -93,23 +115,87 @@ def create_app(mode: str | None = None, *, scanner_factory=None) -> FastAPI:
         if len(token) < 32:
             raise ValueError("Set THERMIQ_RELAY_TOKEN to a random token of at least 32 bytes")
         store = RelayStore(os.getenv("THERMIQ_RELAY_DB", "relay.sqlite3"), mode == "ble_simulator")
+        device_id = "simulated-relay" if store.simulated else "ble-relay"
         bearer = HTTPBearer(auto_error=False)
 
         async def authenticate(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
             if credentials is None or not compare_digest(credentials.credentials.encode(), token):
+                raw_logger.log_relay_rejection(
+                    datetime.now(UTC),
+                    http_status=401,
+                    outcome="unauthorized",
+                    device_id=device_id,
+                    simulated=store.simulated,
+                    detail="Invalid relay credentials",
+                )
                 raise HTTPException(401, "Invalid relay credentials", {"WWW-Authenticate": "Bearer"})
 
         @app.post("/api/v1/relay/readings", dependencies=[Depends(authenticate)])
         def ingest_reading(sample: RelaySample) -> dict[str, bool]:
             received_at = datetime.now(UTC)
             if sample.measured_at > received_at + timedelta(seconds=5):
-                raise HTTPException(422, "Measurement time is ahead of the server clock")
+                detail = "Measurement time is ahead of the server clock"
+                raw_logger.log_relay_sample(
+                    sample,
+                    received_at,
+                    http_status=422,
+                    outcome="clock_ahead",
+                    device_id=device_id,
+                    detail=detail,
+                )
+                raise HTTPException(422, detail)
             if sample.simulated != store.simulated:
-                raise HTTPException(422, "Reading provenance does not match the relay mode")
+                detail = "Reading provenance does not match the relay mode"
+                raw_logger.log_relay_sample(
+                    sample,
+                    received_at,
+                    http_status=422,
+                    outcome="provenance_mismatch",
+                    device_id=device_id,
+                    detail=detail,
+                )
+                raise HTTPException(422, detail)
             try:
-                return {"stored": store.record(sample, received_at)}
+                stored = store.record(sample, received_at)
             except SampleConflict as error:
-                raise HTTPException(409, "Sample ID already belongs to a different reading") from error
+                detail = "Sample ID already belongs to a different reading"
+                raw_logger.log_relay_sample(
+                    sample,
+                    received_at,
+                    http_status=409,
+                    outcome="conflict",
+                    device_id=device_id,
+                    detail=detail,
+                )
+                raise HTTPException(409, detail) from error
+            raw_logger.log_relay_sample(
+                sample,
+                received_at,
+                http_status=200,
+                outcome="stored" if stored else "duplicate_retry",
+                device_id=device_id,
+                stored=stored,
+            )
+            return {"stored": stored}
+
+        if raw_logger.enabled:
+            @app.exception_handler(RequestValidationError)
+            async def log_relay_validation_error(request: Request, exc: RequestValidationError):
+                if request.url.path == "/api/v1/relay/readings" and request.method == "POST":
+                    detail = (
+                        "; ".join(err.get("msg", "Validation error") for err in exc.errors()[:3])
+                        or "Validation error"
+                    )
+                    raw_logger.log_relay_rejection(
+                        datetime.now(UTC),
+                        http_status=422,
+                        outcome="validation_error",
+                        device_id=device_id,
+                        simulated=store.simulated,
+                        detail=detail,
+                        raw_body=exc.body,
+                    )
+                return await request_validation_exception_handler(request, exc)
 
     if direct is not None:
         async def require_dashboard(x_thermiq_local: Annotated[str | None, Header()] = None):
@@ -145,8 +231,13 @@ def create_app(mode: str | None = None, *, scanner_factory=None) -> FastAPI:
         return sessions.public_active_cook()
 
     @app.get("/api/health")
-    async def health() -> dict[str, str]:
-        return {"status": "ok", "telemetry_source": mode}
+    async def health() -> dict[str, Any]:
+        payload: dict[str, Any] = {"status": "ok", "telemetry_source": mode}
+        if debug_flags:
+            payload["debug"] = sorted(debug_flags)
+            if raw_logger.enabled:
+                payload["raw_log_path"] = str(raw_logger.path)
+        return payload
 
     @app.get("/api/v1/telemetry")
     async def telemetry() -> TelemetrySnapshot:
@@ -222,4 +313,49 @@ def create_app(mode: str | None = None, *, scanner_factory=None) -> FastAPI:
     return app
 
 
-app = create_app()
+def parse_cli_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run the ThermIQ API server.")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
+    parser.add_argument("--reload", action="store_true", help="Enable auto-reload for development")
+    parser.add_argument(
+        "--debug",
+        action="append",
+        default=[],
+        metavar="MODE",
+        help="Enable debug mode(s), e.g. --debug storelog",
+    )
+    parser.add_argument(
+        "--raw-log-path",
+        default=None,
+        help="Override path for raw telemetry JSONL log when --debug storelog is active",
+    )
+    return parser.parse_args(argv)
+
+
+def run_cli(argv: list[str] | None = None) -> None:
+    import uvicorn
+
+    args = parse_cli_args(argv)
+    combined = ",".join(args.debug)
+    try:
+        flags = parse_debug_flags(combined)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+    if flags:
+        os.environ["THERMIQ_DEBUG"] = ",".join(sorted(flags))
+    if args.raw_log_path:
+        os.environ["THERMIQ_RAW_LOG_PATH"] = args.raw_log_path
+    uvicorn.run(
+        "main:app",
+        host=args.host,
+        port=args.port,
+        reload=args.reload,
+        app_dir=str(Path(__file__).resolve().parent),
+    )
+
+
+if __name__ == "__main__":
+    run_cli()
+else:
+    app = create_app()

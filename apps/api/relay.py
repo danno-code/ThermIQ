@@ -45,6 +45,7 @@ class RelaySample(BaseModel):
     probe_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")]
     measured_at: AwareDatetime
     simulated: bool = False
+    rssi_dbm: Annotated[int, Field(strict=True, ge=-127, le=20)] | None = None
     values: RelayValues
 
 
@@ -87,9 +88,11 @@ class RelayStore:
         fields = sample.values.model_dump(exclude_unset=True)
         measured_at = sample.measured_at.astimezone(UTC)
         sample_id = str(sample.sample_id)
+        metadata = sample.model_dump(mode="json", exclude={"values", "measured_at"})
+        if metadata.get("rssi_dbm") is None:
+            metadata.pop("rssi_dbm", None)
         payload = json.dumps(
-            {**sample.model_dump(mode="json", exclude={"values", "measured_at"}),
-             "measured_at": measured_at.isoformat(), "values": fields},
+            {**metadata, "measured_at": measured_at.isoformat(), "values": fields},
             sort_keys=True,
         )
         with closing(sqlite3.connect(self.path)) as db, db:

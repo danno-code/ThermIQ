@@ -175,6 +175,20 @@ http://127.0.0.1:5173. Click **Start Bluetooth scan**. See the
 [direct Bluetooth setup](docs/BLE_RELAY.md#direct-bluetooth-from-a-mac) for
 permissions and host requirements.
 
+### Raw telemetry capture and diagnostics
+
+Start the relay stack with raw local JSONL capture enabled (`--debug storelog`,
+written to the gitignored `logs/raw_telemetry.jsonl`) and inspect probe cadence,
+dropouts, upload lag, and missing channels with the diagnostic viewer:
+
+```sh
+bash scripts/run_relay.sh --debug storelog
+python3 scripts/diagnose_raw_log.py --since 2m --raw --open
+```
+
+See [BLE relay ingestion](docs/BLE_RELAY.md#debug-raw-telemetry-capture-and-diagnostics)
+for options (`apps/api/main.py --debug storelog`, `THERMIQ_DEBUG=storelog`).
+
 ## Read-only dashboard
 
 The Compose viewer is available at http://localhost:8081. It shows live
