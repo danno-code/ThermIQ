@@ -1,0 +1,11 @@
+services:
+  api:
+    restart: unless-stopped
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    environment:
+      THERMIQ_RELAY_DB: /ram/relay.sqlite3
+      THERMIQ_RELAY_RETENTION_HOURS: ${THERMIQ_RELAY_RETENTION_HOURS:-24}
+    tmpfs:
+      - /ram:size=${THERMIQ_RAM_SIZE:-512m},mode=1777
+  web:
+    restart: unless-stopped

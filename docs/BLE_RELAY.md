@@ -50,8 +50,8 @@ produce four probes automatically.
   channel explicitly reported as missing. Decode device sentinels before
   sending values. At least one channel is required.
 - The latest view orders channels by measurement time. Readings older than 30
-  seconds are marked stale. Older samples remain stored. Historical queries and
-  retention policy are pending.
+  seconds are marked stale. Older samples remain stored unless
+  `THERMIQ_RELAY_RETENTION_HOURS` is set to prune expired relay samples.
 - The server accepts synthetic payloads only in `ble_simulator` mode. The hardware
   dashboard reads the separate hardware partition.
 
@@ -105,3 +105,21 @@ The ATOM Lite can resolve a `.local` hostname over mDNS on the same
 multicast-capable LAN. Use the hostname from the server certificate in
 `RELAY_URL` and its issuing CA certificate in `RELAY_CA_PEM`. The firmware
 retains the hostname for TLS certificate verification.
+
+## Embedded and SD-card hosts (RAM relay buffer)
+
+On a Raspberry Pi or other SD-card host running Docker Compose behind a TLS
+reverse proxy such as Caddy, use `docker-compose.embedded.yml` to keep the
+high-frequency relay database (`relay.sqlite3`) in an in-memory `tmpfs` mount
+with a rolling 24-hour retention window while keeping cook sessions and
+equipment profiles (`sessions.sqlite3`) persisted on disk:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.embedded.yml up -d --build
+```
+
+To make `docker compose` use the embedded overlay automatically, add
+`COMPOSE_FILE=docker-compose.yml:docker-compose.embedded.yml` to `.env`.
+Override `THERMIQ_RELAY_RETENTION_HOURS` (default `24`) or `THERMIQ_RAM_SIZE`
+(default `512m`) in `.env` as needed.
+

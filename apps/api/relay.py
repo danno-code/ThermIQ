@@ -1,4 +1,5 @@
 import json
+import math
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -9,6 +10,18 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 
 from providers import ProviderUnavailable
 from telemetry import Probe, SensorReading, TelemetrySnapshot
+
+
+def parse_retention_hours(raw: str | None) -> float | None:
+    if raw is None or not raw.strip():
+        return None
+    try:
+        hours = float(raw)
+    except ValueError as error:
+        raise ValueError("THERMIQ_RELAY_RETENTION_HOURS must be a positive number") from error
+    if hours <= 0 or not math.isfinite(hours):
+        raise ValueError("THERMIQ_RELAY_RETENTION_HOURS must be a positive number")
+    return hours
 
 Temperature = Annotated[float, Field(strict=True, ge=-100, le=1000)]
 Battery = Annotated[float, Field(strict=True, ge=0, le=100)]
@@ -53,11 +66,16 @@ class SampleConflict(Exception):
 
 
 class RelayStore:
-    def __init__(self, path: str, simulated: bool):
+    def __init__(self, path: str, simulated: bool, *, retention_hours: float | None = None):
+        if retention_hours is not None and (retention_hours <= 0 or not math.isfinite(retention_hours)):
+            raise ValueError("THERMIQ_RELAY_RETENTION_HOURS must be a positive number")
         self.path = path
         self.simulated = simulated
+        self.retention = timedelta(hours=retention_hours) if retention_hours is not None else None
         with closing(sqlite3.connect(path)) as db, db:
             db.executescript("""
+                PRAGMA journal_mode = WAL;
+                PRAGMA synchronous = NORMAL;
                 CREATE TABLE IF NOT EXISTS relay_samples (
                     id TEXT PRIMARY KEY,
                     payload TEXT NOT NULL
@@ -75,6 +93,8 @@ class RelayStore:
                 );
                 CREATE INDEX IF NOT EXISTS relay_latest
                     ON relay_values(simulated, probe_id, channel, measured_at DESC);
+                CREATE INDEX IF NOT EXISTS relay_measured_at
+                    ON relay_values(measured_at);
             """)
 
     def record(self, sample: RelaySample, received_at: datetime) -> bool:
@@ -106,6 +126,20 @@ class RelayStore:
                     for channel, value in fields.items()
                 ],
             )
+            if self.retention is not None:
+                cutoff = (received_at.astimezone(UTC) - self.retention).isoformat(timespec="microseconds")
+                expired_ids = [
+                    row[0]
+                    for row in db.execute(
+                        "SELECT DISTINCT sample_id FROM relay_values WHERE measured_at < ? AND sample_id != ?",
+                        (cutoff, sample_id),
+                    ).fetchall()
+                ]
+                for start in range(0, len(expired_ids), 500):
+                    chunk = expired_ids[start:start + 500]
+                    placeholders = ",".join("?" for _ in chunk)
+                    db.execute(f"DELETE FROM relay_values WHERE sample_id IN ({placeholders})", chunk)
+                    db.execute(f"DELETE FROM relay_samples WHERE id IN ({placeholders})", chunk)
         return True
 
     def latest_snapshot(self) -> TelemetrySnapshot:
