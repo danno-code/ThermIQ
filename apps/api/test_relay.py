@@ -1,5 +1,8 @@
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
+import os
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
@@ -170,3 +173,56 @@ class RelayTests(IsolatedAsyncioTestCase):
             23: 90.0,
             29: 95.0,  # 5 missed buckets (24..28) left empty
         })
+
+    async def test_retention_hours_prunes_expired_samples_and_validates_config(self):
+        for invalid in ("0", "-2", "nan", "abc"):
+            with patch.dict("os.environ", {"THERMIQ_RELAY_RETENTION_HOURS": invalid}):
+                with self.assertRaises(ValueError):
+                    create_app("ble_simulator")
+
+        now = datetime.now(UTC)
+        expired_id = str(uuid4())
+        retained_id = str(uuid4())
+        with patch.dict("os.environ", {"THERMIQ_RELAY_RETENTION_HOURS": "24"}):
+            async with self.client_for("ble_simulator") as client:
+                first = await client.post(
+                    "/api/v1/relay/readings",
+                    json={
+                        **self.payload,
+                        "sample_id": expired_id,
+                        "measured_at": (now - timedelta(hours=25)).isoformat(),
+                        "values": {"food_temperature": 48.5, "ambient_temperature": 110.0},
+                    },
+                    headers=self.headers,
+                )
+                self.assertEqual(first.json(), {"stored": True})
+                # Immediate retry of the same sample ID remains idempotent before a newer sample prunes it.
+                retry = await client.post(
+                    "/api/v1/relay/readings",
+                    json={
+                        **self.payload,
+                        "sample_id": expired_id,
+                        "measured_at": (now - timedelta(hours=25)).isoformat(),
+                        "values": {"food_temperature": 48.5, "ambient_temperature": 110.0},
+                    },
+                    headers=self.headers,
+                )
+                self.assertEqual(retry.json(), {"stored": False})
+
+                second = await client.post(
+                    "/api/v1/relay/readings",
+                    json={
+                        **self.payload,
+                        "sample_id": retained_id,
+                        "measured_at": (now - timedelta(hours=2)).isoformat(),
+                        "values": {"food_temperature": 63.0},
+                    },
+                    headers=self.headers,
+                )
+                self.assertEqual(second.json(), {"stored": True})
+
+        with closing(sqlite3.connect(os.environ["THERMIQ_RELAY_DB"])) as db:
+            sample_ids = [row[0] for row in db.execute("SELECT id FROM relay_samples").fetchall()]
+            value_ids = [row[0] for row in db.execute("SELECT DISTINCT sample_id FROM relay_values").fetchall()]
+        self.assertEqual(sample_ids, [retained_id])
+        self.assertEqual(value_ids, [retained_id])

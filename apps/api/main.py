@@ -21,7 +21,7 @@ from direct_ble import DirectBluetoothProvider
 from equipment import EquipmentStore, equipment_router
 from probes import ProbeStore, probes_router
 from providers import ProviderUnavailable, SimulatedThermometerProvider
-from relay import RelayHistory, RelaySample, RelayStore, SampleConflict
+from relay import RelayHistory, RelaySample, RelayStore, SampleConflict, parse_retention_hours
 from pydantic import ValidationError
 
 from sessions import (
@@ -114,7 +114,12 @@ def create_app(
     elif direct is None:
         if len(token) < 32:
             raise ValueError("Set THERMIQ_RELAY_TOKEN to a random token of at least 32 bytes")
-        store = RelayStore(os.getenv("THERMIQ_RELAY_DB", "relay.sqlite3"), mode == "ble_simulator")
+        retention_hours = parse_retention_hours(os.getenv("THERMIQ_RELAY_RETENTION_HOURS"))
+        store = RelayStore(
+            os.getenv("THERMIQ_RELAY_DB", "relay.sqlite3"),
+            mode == "ble_simulator",
+            retention_hours=retention_hours,
+        )
         device_id = "simulated-relay" if store.simulated else "ble-relay"
         bearer = HTTPBearer(auto_error=False)
 
