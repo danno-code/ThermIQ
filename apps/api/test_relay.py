@@ -6,7 +6,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from httpx import ASGITransport, AsyncClient
 
@@ -222,7 +222,89 @@ class RelayTests(IsolatedAsyncioTestCase):
                 self.assertEqual(second.json(), {"stored": True})
 
         with closing(sqlite3.connect(os.environ["THERMIQ_RELAY_DB"])) as db:
-            sample_ids = [row[0] for row in db.execute("SELECT id FROM relay_samples").fetchall()]
-            value_ids = [row[0] for row in db.execute("SELECT DISTINCT sample_id FROM relay_values").fetchall()]
-        self.assertEqual(sample_ids, [retained_id])
-        self.assertEqual(value_ids, [retained_id])
+            packet_ids = [str(UUID(bytes=bytes(row[0]))) for row in db.execute("SELECT sample_id FROM relay_packets").fetchall()]
+            latest_ids = {
+                str(UUID(bytes=bytes(row[0])))
+                for row in db.execute("SELECT sample_id FROM relay_latest_state").fetchall()
+            }
+        self.assertEqual(packet_ids, [retained_id])
+        self.assertEqual(latest_ids, {retained_id})
+
+    async def test_migrates_legacy_relay_tables_into_compact_schema(self):
+        now = datetime.now(UTC)
+        old_temp_id = str(uuid4())
+        old_status_id = str(uuid4())
+        with TemporaryDirectory() as legacy_dir:
+            legacy_db = str(Path(legacy_dir) / "legacy.sqlite3")
+            with closing(sqlite3.connect(legacy_db)) as db, db:
+                db.executescript("""
+                    CREATE TABLE relay_samples (id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+                    CREATE TABLE relay_values (
+                        sample_id TEXT NOT NULL,
+                        simulated INTEGER NOT NULL,
+                        probe_id TEXT NOT NULL,
+                        channel TEXT NOT NULL,
+                        measured_at TEXT NOT NULL,
+                        received_at TEXT NOT NULL,
+                        value REAL,
+                        PRIMARY KEY (sample_id, channel)
+                    );
+                """)
+                ts_temp = (now - timedelta(seconds=10)).isoformat(timespec="microseconds")
+                ts_status = (now - timedelta(seconds=5)).isoformat(timespec="microseconds")
+                import json
+                db.execute("INSERT INTO relay_samples VALUES (?, ?)", (
+                    old_temp_id,
+                    json.dumps({
+                        "measured_at": (now - timedelta(seconds=10)).isoformat(),
+                        "probe_id": "probe-1",
+                        "sample_id": old_temp_id,
+                        "simulated": True,
+                        "values": {"food_temperature": 61.2, "probe_tip_4_temperature": None},
+                    }, sort_keys=True),
+                ))
+                db.execute("INSERT INTO relay_samples VALUES (?, ?)", (
+                    old_status_id,
+                    json.dumps({
+                        "measured_at": (now - timedelta(seconds=5)).isoformat(),
+                        "probe_id": "probe-1",
+                        "sample_id": old_status_id,
+                        "simulated": True,
+                        "values": {"battery_percent": 92, "soc_temperature": 31},
+                    }, sort_keys=True),
+                ))
+                db.executemany(
+                    "INSERT INTO relay_values VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        (old_temp_id, 1, "probe-1", "food_temperature", ts_temp, ts_temp, 61.2),
+                        (old_temp_id, 1, "probe-1", "probe_tip_4_temperature", ts_temp, ts_temp, None),
+                        (old_status_id, 1, "probe-1", "battery_percent", ts_status, ts_status, 92.0),
+                        (old_status_id, 1, "probe-1", "soc_temperature", ts_status, ts_status, 31.0),
+                    ],
+                )
+
+            with patch.dict("os.environ", {"THERMIQ_RELAY_DB": legacy_db}):
+                async with self.client_for("ble_simulator") as client:
+                    snapshot = (await client.get("/api/v1/telemetry")).json()
+                    readings = {(r["sensor_type"], r["sensor_index"]): r for r in snapshot["readings"]}
+                    self.assertEqual(readings[("food_core", None)]["temperature_c"], 61.2)
+                    self.assertEqual(readings[("internal_shaft", 3)]["quality"], "missing")
+                    self.assertEqual(readings[("battery", None)]["battery_percent"], 92.0)
+
+                    # Retrying an exact migrated sample stays idempotent; modifying it returns 409.
+                    retry = await client.post("/api/v1/relay/readings", json={
+                        "sample_id": old_temp_id,
+                        "probe_id": "probe-1",
+                        "measured_at": (now - timedelta(seconds=10)).isoformat(),
+                        "simulated": True,
+                        "values": {"food_temperature": 61.2, "probe_tip_4_temperature": None},
+                    }, headers=self.headers)
+                    self.assertEqual(retry.json(), {"stored": False})
+                    conflict = await client.post("/api/v1/relay/readings", json={
+                        "sample_id": old_temp_id,
+                        "probe_id": "probe-1",
+                        "measured_at": (now - timedelta(seconds=10)).isoformat(),
+                        "simulated": True,
+                        "values": {"food_temperature": 65.0},
+                    }, headers=self.headers)
+                    self.assertEqual(conflict.status_code, 409)
