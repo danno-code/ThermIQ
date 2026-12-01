@@ -173,6 +173,7 @@ class RelayStore:
                 """)
                 migrated = self._migrate_legacy_tables(db)
             if migrated:
+                db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
                 db.execute("VACUUM")
 
     def _migrate_legacy_tables(self, db: sqlite3.Connection) -> bool:
@@ -264,8 +265,14 @@ class RelayStore:
                 latest_rows,
             )
 
-        db.execute("DROP TABLE IF EXISTS relay_values")
-        db.execute("DROP TABLE IF EXISTS relay_samples")
+        # Commit and checkpoint between the insert and each DROP TABLE so WAL stays small on tight tmpfs mounts.
+        db.commit()
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        with db:
+            db.execute("DROP TABLE IF EXISTS relay_values")
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        with db:
+            db.execute("DROP TABLE IF EXISTS relay_samples")
         return True
 
     def record(self, sample: RelaySample, received_at: datetime) -> bool:
