@@ -6,7 +6,8 @@ import {
 import { init, use, type EChartsType } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import {
-  HISTORY_WINDOWS, buildProbeSeriesData, formatHistorySpan, mergeHistoryWindow,
+  HISTORY_WINDOWS, buildProbeSeriesData, computeScrollAnchorMs, formatHistorySpan,
+  formatRelativeAxisTick, formatRelativeOffset, mergeHistoryWindow, toRelativeSeriesData,
   type HistoryChannel, type HistoryWindowId,
 } from './history.ts'
 import type { Snapshot, Unit } from './telemetry.ts'
@@ -14,7 +15,46 @@ import type { Snapshot, Unit } from './telemetry.ts'
 use([AriaComponent, GridComponent, LegendComponent, MarkLineComponent, LineChart, TooltipComponent, CanvasRenderer])
 
 type Channel = HistoryChannel
+type ChartMode = 'standard' | 'scroll'
+type TooltipItem = {
+  axisValue?: number | string
+  marker?: string
+  seriesName?: string
+  value?: unknown
+}
 const colors = ['#67ddc7', '#8eb9ff', '#e5a2f5', '#ffbe76']
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => (
+    char === '&' ? '&amp;'
+      : char === '<' ? '&lt;'
+      : char === '>' ? '&gt;'
+      : char === '"' ? '&quot;'
+      : '&#39;'
+  ))
+}
+
+function formatScrollTooltip(params: unknown, anchorMs: number, unit: Unit): string {
+  const items = (Array.isArray(params) ? params : [params]) as TooltipItem[]
+  const first = items[0]
+  if (!first) return ''
+  const axisOffset = Number(first.axisValue)
+  const pointOffset = Number.isFinite(axisOffset)
+    ? axisOffset
+    : Array.isArray(first.value) && typeof first.value[0] === 'number'
+      ? first.value[0]
+      : Number.NaN
+  if (!Number.isFinite(pointOffset)) return ''
+  const clockLabel = new Date(anchorMs + pointOffset).toLocaleTimeString()
+  const relativeLabel = formatRelativeOffset(pointOffset)
+  const header = `${escapeHtml(clockLabel)} (${escapeHtml(relativeLabel)})`
+  const rows = items.map((item) => {
+    const raw = Array.isArray(item.value) ? item.value[1] : item.value
+    const formatted = typeof raw === 'number' && Number.isFinite(raw) ? `${raw}°${unit}` : '—'
+    return `${item.marker ?? ''}${escapeHtml(item.seriesName ?? '')}: <strong>${formatted}</strong>`
+  })
+  return [header, ...rows].join('<br/>')
+}
 
 type Timeline = { start: number; end: number; playhead: number; events: { time: number; label: string }[] }
 
@@ -26,6 +66,9 @@ export default function TemperatureChart({ history, unit, saved = false, timelin
   const chart = useRef<EChartsType>(null)
   const [channel, setChannel] = useState<Channel>('food_core')
   const [windowId, setWindowId] = useState<HistoryWindowId>('10m')
+  const [mode, setMode] = useState<ChartMode>('standard')
+  const effectiveMode: ChartMode = saved ? 'standard' : mode
+  const previousMode = useRef<ChartMode>(effectiveMode)
   const [serverHistory, setServerHistory] = useState<{ snapshots: Snapshot[]; bucketSeconds: number }>({
     snapshots: [], bucketSeconds: 2,
   })
@@ -90,9 +133,25 @@ export default function TemperatureChart({ history, unit, saved = false, timelin
     }
   }, [])
 
+  const scrollNowMs = effectiveMode === 'scroll' ? nowMs : 0
+  const scrollFallbackAnchorMs = effectiveMode === 'scroll' ? anchorNow : 0
+
   useEffect(() => {
     const latest = visibleHistory.at(-1) ?? latestFeed
-    const series: LineSeriesOption[] = (latest?.probes ?? []).map((probe, index) => ({
+    const probes = latest?.probes ?? []
+    const rawSeries = probes.map((probe) => ({
+      probe,
+      data: buildProbeSeriesData(visibleHistory, probe.id, channel, unit, {
+        saved, recentCutoff, stride, bucketSeconds: serverHistory.bucketSeconds,
+      }),
+    }))
+    const isScroll = effectiveMode === 'scroll'
+    const scrollAnchorMs = isScroll
+      ? computeScrollAnchorMs(scrollNowMs, rawSeries.map((entry) => entry.data), scrollFallbackAnchorMs)
+      : 0
+
+    const series: LineSeriesOption[] = rawSeries.map(({ probe, data }, index) => ({
+      ...(isScroll ? { id: probe.id, animation: false } : {}),
       name: probe.name,
       type: 'line',
       markLine: index === 0 && timeline ? {
@@ -107,18 +166,44 @@ export default function TemperatureChart({ history, unit, saved = false, timelin
         ],
       } : undefined,
       showSymbol: visibleHistory.length < 3,
-      data: buildProbeSeriesData(visibleHistory, probe.id, channel, unit, {
-        saved, recentCutoff, stride, bucketSeconds: serverHistory.bucketSeconds,
-      }),
+      data: isScroll ? toRelativeSeriesData(data, scrollAnchorMs) : data,
     }))
+
+    const modeChanged = previousMode.current !== effectiveMode
+    previousMode.current = effectiveMode
+
     chart.current?.setOption({
+      animation: !isScroll,
       aria: { enabled: true },
       color: colors,
       textStyle: { color: '#d1dbe4' },
-      tooltip: { trigger: 'axis' },
+      tooltip: isScroll ? {
+        trigger: 'axis',
+        formatter: (params: unknown) => formatScrollTooltip(params, scrollAnchorMs, unit),
+      } : { trigger: 'axis' },
       legend: { textStyle: { color: '#d1dbe4' } },
       grid: { left: 60, right: 22, top: 52, bottom: 34 },
-      xAxis: { type: 'time', min: timeline?.start, max: timeline?.end, axisLabel: { color: '#c0cbd6', hideOverlap: true } },
+      xAxis: isScroll ? {
+        type: 'value',
+        min: -selectedWindow.ms,
+        max: 0,
+        interval: selectedWindow.tickMs,
+        axisLabel: {
+          color: '#c0cbd6',
+          hideOverlap: true,
+          showMinLabel: true,
+          showMaxLabel: true,
+          alignMinLabel: 'left',
+          alignMaxLabel: 'right',
+          formatter: (value: number) => formatRelativeAxisTick(value, scrollAnchorMs),
+        },
+        splitLine: { show: true, lineStyle: { color: '#273340' } },
+      } : {
+        type: 'time',
+        min: timeline?.start,
+        max: timeline?.end,
+        axisLabel: { color: '#c0cbd6', hideOverlap: true },
+      },
       yAxis: {
         type: 'value',
         scale: true,
@@ -126,8 +211,12 @@ export default function TemperatureChart({ history, unit, saved = false, timelin
         splitLine: { lineStyle: { color: '#374655' } },
       },
       series,
-    }, { replaceMerge: ['series'] })
-  }, [channel, latestFeed, recentCutoff, saved, serverHistory.bucketSeconds, stride, timeline, unit, visibleHistory])
+    }, modeChanged ? { notMerge: true } : { replaceMerge: ['series'] })
+  }, [
+    channel, effectiveMode, latestFeed, recentCutoff, saved, scrollFallbackAnchorMs, scrollNowMs,
+    selectedWindow.ms, selectedWindow.tickMs, serverHistory.bucketSeconds, stride,
+    timeline, unit, visibleHistory,
+  ])
 
   return (
     <section className="history" aria-labelledby={titleId}>
@@ -138,14 +227,23 @@ export default function TemperatureChart({ history, unit, saved = false, timelin
         </div>
         <div className="session-controls">
           {!saved && (
-            <label>
-              Window
-              <select value={windowId} onChange={(event) => setWindowId(event.target.value as HistoryWindowId)}>
-                {HISTORY_WINDOWS.map((option) => (
-                  <option key={option.id} value={option.id}>{option.label}</option>
-                ))}
-              </select>
-            </label>
+            <>
+              <label>
+                Mode
+                <select value={mode} onChange={(event) => setMode(event.target.value as ChartMode)}>
+                  <option value="standard">Standard</option>
+                  <option value="scroll">Scrolling</option>
+                </select>
+              </label>
+              <label>
+                Window
+                <select value={windowId} onChange={(event) => setWindowId(event.target.value as HistoryWindowId)}>
+                  {HISTORY_WINDOWS.map((option) => (
+                    <option key={option.id} value={option.id}>{option.label}</option>
+                  ))}
+                </select>
+              </label>
+            </>
           )}
           <label>
             Channel

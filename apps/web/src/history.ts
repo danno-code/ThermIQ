@@ -1,19 +1,19 @@
 import type { Snapshot } from './telemetry.ts'
 
 export const HISTORY_WINDOWS = [
-  { id: '5m', label: '5 minutes', ms: 5 * 60 * 1000 },
-  { id: '10m', label: '10 minutes', ms: 10 * 60 * 1000 },
-  { id: '20m', label: '20 minutes', ms: 20 * 60 * 1000 },
-  { id: '30m', label: '30 minutes', ms: 30 * 60 * 1000 },
-  { id: '45m', label: '45 minutes', ms: 45 * 60 * 1000 },
-  { id: '1h', label: '1 hour', ms: 60 * 60 * 1000 },
-  { id: '2h', label: '2 hours', ms: 2 * 60 * 60 * 1000 },
-  { id: '3h', label: '3 hours', ms: 3 * 60 * 60 * 1000 },
-  { id: '4h', label: '4 hours', ms: 4 * 60 * 60 * 1000 },
-  { id: '5h', label: '5 hours', ms: 5 * 60 * 60 * 1000 },
-  { id: '6h', label: '6 hours', ms: 6 * 60 * 60 * 1000 },
-  { id: '12h', label: '12 hours', ms: 12 * 60 * 60 * 1000 },
-  { id: '24h', label: '24 hours', ms: 24 * 60 * 60 * 1000 },
+  { id: '5m', label: '5 minutes', ms: 5 * 60 * 1000, tickMs: 60 * 1000 },
+  { id: '10m', label: '10 minutes', ms: 10 * 60 * 1000, tickMs: 2 * 60 * 1000 },
+  { id: '20m', label: '20 minutes', ms: 20 * 60 * 1000, tickMs: 5 * 60 * 1000 },
+  { id: '30m', label: '30 minutes', ms: 30 * 60 * 1000, tickMs: 5 * 60 * 1000 },
+  { id: '45m', label: '45 minutes', ms: 45 * 60 * 1000, tickMs: 15 * 60 * 1000 },
+  { id: '1h', label: '1 hour', ms: 60 * 60 * 1000, tickMs: 15 * 60 * 1000 },
+  { id: '2h', label: '2 hours', ms: 2 * 60 * 60 * 1000, tickMs: 30 * 60 * 1000 },
+  { id: '3h', label: '3 hours', ms: 3 * 60 * 60 * 1000, tickMs: 60 * 60 * 1000 },
+  { id: '4h', label: '4 hours', ms: 4 * 60 * 60 * 1000, tickMs: 60 * 60 * 1000 },
+  { id: '5h', label: '5 hours', ms: 5 * 60 * 60 * 1000, tickMs: 60 * 60 * 1000 },
+  { id: '6h', label: '6 hours', ms: 6 * 60 * 60 * 1000, tickMs: 60 * 60 * 1000 },
+  { id: '12h', label: '12 hours', ms: 12 * 60 * 60 * 1000, tickMs: 3 * 60 * 60 * 1000 },
+  { id: '24h', label: '24 hours', ms: 24 * 60 * 60 * 1000, tickMs: 6 * 60 * 60 * 1000 },
 ] as const
 
 export type HistoryWindowId = (typeof HISTORY_WINDOWS)[number]['id']
@@ -157,4 +157,50 @@ export function formatHistorySpan(ms: number): string {
   const hours = Math.floor(minutes / 60)
   const remainderMinutes = minutes % 60
   return remainderMinutes === 0 ? `${hours}h` : `${hours}h ${remainderMinutes}m`
+}
+
+export function formatRelativeOffset(offsetMs: number): string {
+  const totalSeconds = Math.round(Math.abs(offsetMs) / 1000)
+  if (totalSeconds === 0) return 'now'
+  const sign = offsetMs > 0 ? '+' : '-'
+  if (totalSeconds < 60) return `${sign}${totalSeconds}s`
+  if (totalSeconds < 3600) {
+    const minutes = Math.floor(totalSeconds / 60)
+    const seconds = totalSeconds % 60
+    return seconds === 0 ? `${sign}${minutes}m` : `${sign}${minutes}m ${seconds}s`
+  }
+  const roundedMinutes = Math.round(totalSeconds / 60)
+  const hours = Math.floor(roundedMinutes / 60)
+  const minutes = roundedMinutes % 60
+  return minutes === 0 ? `${sign}${hours}h` : `${sign}${hours}h ${minutes}m`
+}
+
+export function formatRelativeAxisTick(
+  offsetMs: number,
+  anchorMs: number,
+  formatClock: (ms: number) => string = (ms) => new Date(ms).toLocaleTimeString(),
+): string {
+  if (Math.abs(offsetMs) < 500) return formatClock(anchorMs)
+  return formatRelativeOffset(offsetMs)
+}
+
+export function computeScrollAnchorMs(
+  nowMs: number,
+  seriesList: [number, number | null][][],
+  fallbackTs = 0,
+): number {
+  let anchor = Math.max(nowMs, fallbackTs)
+  for (const points of seriesList) {
+    for (const [ts] of points) {
+      if (Number.isFinite(ts) && ts > anchor) anchor = ts
+    }
+  }
+  return anchor
+}
+
+export function toRelativeSeriesData(
+  points: [number, number | null][],
+  anchorMs: number,
+): [number, number | null][] {
+  return points.map(([ts, value]) => [ts - anchorMs, value])
 }

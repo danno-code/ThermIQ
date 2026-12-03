@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  HISTORY_WINDOWS, MAX_HISTORY_MS, buildProbeSeriesData, formatHistorySpan, mergeHistoryWindow, recordSnapshot,
+  HISTORY_WINDOWS, MAX_HISTORY_MS, buildProbeSeriesData, computeScrollAnchorMs,
+  formatHistorySpan, formatRelativeAxisTick, formatRelativeOffset,
+  mergeHistoryWindow, recordSnapshot, toRelativeSeriesData,
 } from './history.ts'
 import type { Reading, Snapshot } from './telemetry.ts'
 
@@ -175,5 +177,53 @@ test('builds continuous per-probe series across interleaved probe snapshots and 
     [12000, 22.0],
     [23999, null],
     [24000, 23.0],
+  ])
+})
+
+test('scrolling x-axis ticks divide every window evenly and format current time on the right', () => {
+  for (const option of HISTORY_WINDOWS) {
+    assert.equal(option.ms % option.tickMs, 0, `${option.id} should divide evenly by tickMs`)
+    const intervals = option.ms / option.tickMs
+    assert.ok(intervals >= 3 && intervals <= 6, `${option.id} should have 3-6 intervals, got ${intervals}`)
+  }
+
+  const anchorMs = Date.UTC(2026, 11, 3, 17, 18, 36)
+  const fakeClock = (ms: number) => `CLOCK:${ms}`
+  assert.equal(formatRelativeAxisTick(0, anchorMs, fakeClock), `CLOCK:${anchorMs}`)
+  assert.equal(formatRelativeAxisTick(-60_000, anchorMs, fakeClock), '-1m')
+  assert.equal(formatRelativeAxisTick(-15 * 60_000, anchorMs, fakeClock), '-15m')
+  assert.equal(formatRelativeAxisTick(-60 * 60_000, anchorMs, fakeClock), '-1h')
+  assert.equal(formatRelativeAxisTick(-90 * 60_000, anchorMs, fakeClock), '-1h 30m')
+  assert.equal(formatRelativeAxisTick(-6 * 60 * 60_000, anchorMs, fakeClock), '-6h')
+  assert.equal(formatRelativeAxisTick(-24 * 60 * 60_000, anchorMs, fakeClock), '-24h')
+
+  assert.equal(formatRelativeOffset(0), 'now')
+  assert.equal(formatRelativeOffset(-14_000), '-14s')
+  assert.equal(formatRelativeOffset(-124_000), '-2m 4s')
+  assert.equal(formatRelativeOffset(-7_199_000), '-2h')
+})
+
+test('relative scrolling series preserves gaps, disconnections, recovery, and anchors clock skew', () => {
+  const points: [number, number | null][] = [
+    [100_000, 62.5],
+    [104_000, null],
+    [120_000, 63.1],
+  ]
+  // When browser clock lags a reading by 1s, anchor clamps to newest reading so it sits at x=0
+  const skewedAnchor = computeScrollAnchorMs(119_000, [points])
+  assert.equal(skewedAnchor, 120_000)
+  assert.deepEqual(toRelativeSeriesData(points, skewedAnchor), [
+    [-20_000, 62.5],
+    [-16_000, null],
+    [0, 63.1],
+  ])
+
+  // When a probe disconnects and time advances 10s without new data, readings shift left by 10s
+  const liveAnchor = computeScrollAnchorMs(130_000, [points])
+  assert.equal(liveAnchor, 130_000)
+  assert.deepEqual(toRelativeSeriesData(points, liveAnchor), [
+    [-30_000, 62.5],
+    [-26_000, null],
+    [-10_000, 63.1],
   ])
 })
