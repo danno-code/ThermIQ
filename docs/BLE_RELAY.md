@@ -54,6 +54,14 @@ produce four probes automatically.
   `THERMIQ_RELAY_RETENTION_HOURS` is set to prune expired relay samples.
 - The server accepts synthetic payloads only in `ble_simulator` mode. The hardware
   dashboard reads the separate hardware partition.
+- An optional integer `rssi_dbm` (`-127` to `20`) may be included alongside
+  `values` for relay link diagnostics, sourced from `NimBLEAdvertisedDevice::getRSSI()`
+  on the ATOM Lite. The default `m5stack-atom-relay` firmware omits it; build with
+  `-DTHERMIQ_RELAY_INCLUDE_RSSI` (or use `pio run -e m5stack-atom-relay-rssi`) to
+  include `rssi_dbm` in every relay POST. When `--debug storelog` is active, the
+  server automatically records `rssi_dbm` whenever present in the payload. Verified
+  on M5Stack ATOM Lite hardware with three CQ60 probes (`rssi_dbm` logged alongside
+  temperatures over a 2-minute `--debug storelog` capture).
 
 The published parser documents these decoded keys and the division of CQ60 readings
 between temperature and status packets. ThermIQ tests use synthetic payloads.
@@ -63,6 +71,25 @@ Start a cook from the dashboard in either relay mode to capture the latest
 relay feed about every two seconds. Session playback uses saved snapshots,
 while the relay database retains the raw accepted updates, including late
 arrivals. Use the same acquisition mode when restarting an active cook.
+
+## Debug raw telemetry capture and diagnostics
+
+Pass `--debug storelog` (or set `THERMIQ_DEBUG=storelog`) when starting the
+server to append every received relay sample, retry, rejection, and optional
+`rssi_dbm` to the gitignored local file `logs/raw_telemetry.jsonl` without
+recording credentials or tokens:
+
+```sh
+bash scripts/run_relay.sh --debug storelog
+```
+
+Use `--no-caddy` or `--detach` to manage Caddy separately, or pass
+`--debug storelog` directly to `apps/api/main.py` or `scripts/run_direct_ble.sh`.
+Inspect captured logs and per-probe signal gaps with:
+
+```sh
+python3 scripts/diagnose_raw_log.py --since 2m --raw --open
+```
 
 ## ATOM Lite bench scanner
 
@@ -121,5 +148,5 @@ docker compose -f docker-compose.yml -f docker-compose.embedded.yml up -d --buil
 To make `docker compose` use the embedded overlay automatically, add
 `COMPOSE_FILE=docker-compose.yml:docker-compose.embedded.yml` to `.env`.
 Override `THERMIQ_RELAY_RETENTION_HOURS` (default `24`) or `THERMIQ_RAM_SIZE`
-(default `512m`) in `.env` as needed.
+(default `128m`; `256m` recommended with `--debug storelog`) in `.env` as needed.
 
