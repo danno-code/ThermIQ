@@ -138,6 +138,9 @@ else
   if [[ -n "$build_flag" ]]; then
     compose_args+=("$build_flag")
   fi
+  if [[ "$debug_flags" == *"storelog"* ]]; then
+    export THERMIQ_RAM_SIZE="${THERMIQ_RAM_SIZE:-256m}"
+  fi
   THERMIQ_DEBUG="$debug_flags" docker compose "${compose_args[@]}"
   echo "ThermIQ Compose stack is up (THERMIQ_DEBUG=${debug_flags:-off})."
   if [[ -n "$debug_flags" ]]; then

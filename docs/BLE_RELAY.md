@@ -148,5 +148,5 @@ docker compose -f docker-compose.yml -f docker-compose.embedded.yml up -d --buil
 To make `docker compose` use the embedded overlay automatically, add
 `COMPOSE_FILE=docker-compose.yml:docker-compose.embedded.yml` to `.env`.
 Override `THERMIQ_RELAY_RETENTION_HOURS` (default `24`) or `THERMIQ_RAM_SIZE`
-(default `512m`) in `.env` as needed.
+(default `128m`; `256m` recommended with `--debug storelog`) in `.env` as needed.
 
