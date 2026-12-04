@@ -1,8 +1,10 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { batteryStatus, formatTemperature, type Reading, type Snapshot, type Unit } from './telemetry.ts'
 import { recordSnapshot } from './history.ts'
+import type { ProbePrediction } from './prediction.ts'
 import BluetoothScan from './BluetoothScan.tsx'
+import ProbePredictionControl from './ProbePredictionControl.tsx'
 import ProbeSettings from './ProbeSettings.tsx'
 import PublicCook from './PublicCook.tsx'
 import CookSessions from './CookSessions.tsx'
@@ -40,6 +42,63 @@ function App() {
   const [history, setHistory] = useState<Snapshot[]>([])
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [profileError, setProfileError] = useState('')
+  const [predictions, setPredictions] = useState<Record<string, ProbePrediction>>({})
+
+  const handlePredictionsChange = useCallback((next: Record<string, ProbePrediction>) => {
+    setPredictions(next)
+  }, [])
+
+  function applyProbePredictionState(
+    updates: { probe_id: string; target_temp_c: number | null; started_at: string | null }[],
+  ) {
+    const byId = new Map(updates.map((item) => [item.probe_id, item]))
+    const patchProbes = (list: Snapshot['probes']) => list.map((probe) => {
+      const updated = byId.get(probe.id)
+      return updated
+        ? { ...probe, target_temp_c: updated.target_temp_c, prediction_started_at: updated.started_at }
+        : probe
+    })
+    setState((current) => (
+      current.status === 'ready'
+        ? { ...current, snapshot: { ...current.snapshot, probes: patchProbes(current.snapshot.probes) } }
+        : current
+    ))
+    setHistory((current) => {
+      const last = current.at(-1)
+      if (!last) return current
+      return [...current.slice(0, -1), { ...last, probes: patchProbes(last.probes) }]
+    })
+  }
+
+  async function updateProbePrediction(
+    probeId: string,
+    payload: { target_temp_c?: number | null; started_at?: string | null; start_now?: boolean },
+  ) {
+    const response = await fetch(`/api/v1/probes/${encodeURIComponent(probeId)}/prediction`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const body = await response.json().catch(() => ({}))
+    if (!response.ok) {
+      throw new Error(typeof body.detail === 'string' ? body.detail : 'Could not update probe prediction.')
+    }
+    applyProbePredictionState([body])
+  }
+
+  async function startAllOnHeat() {
+    const ids = (state.status === 'ready' ? state.snapshot.probes : []).map((p) => p.id)
+    if (ids.length === 0) return
+    const response = await fetch('/api/v1/probes/predictions/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ probe_ids: ids }),
+    })
+    const body = await response.json().catch(() => [])
+    if (response.ok && Array.isArray(body)) {
+      applyProbePredictionState(body)
+    }
+  }
 
   useEffect(() => {
     const controller = new AbortController()
@@ -180,6 +239,13 @@ function App() {
                         </div>
                       ))}
                     </dl>
+                    <ProbePredictionControl
+                      probe={probe}
+                      unit={unit}
+                      readOnly={access !== 'owner'}
+                      prediction={predictions[probe.id]}
+                      onUpdate={updateProbePrediction}
+                    />
                   </article>
                 )
               })}
@@ -197,7 +263,13 @@ function App() {
       </section>
       {history.length > 0 && (
         <Suspense fallback={<p role="status">Loading chart…</p>}>
-          <TemperatureChart history={history} unit={unit} />
+          <TemperatureChart
+            history={history}
+            unit={unit}
+            readOnly={access !== 'owner'}
+            onPredictionsChange={handlePredictionsChange}
+            onStartAllOnHeat={startAllOnHeat}
+          />
         </Suspense>
       )}
       {access === 'viewer' && <PublicCook snapshot={snapshot} unit={unit} />}

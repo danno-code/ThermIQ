@@ -47,6 +47,28 @@ dl .core { display: block; margin-bottom: 20px; }
 .history h2 { margin: 0; }
 .history p { color: #b1bfcd; margin: 4px 0 0; }
 .history select { margin-left: 8px; border: 1px solid #455462; border-radius: 6px; padding: 8px; min-height: 44px; font: inherit; }
+.history select:disabled { opacity: 0.45; cursor: not-allowed; }
+.control-disabled { opacity: 0.65; }
+.prediction-summary { list-style: none; display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 10px 0 0; margin: 8px 0 0; border-top: 1px solid #2b3846; font-size: 0.9rem; color: #d1dbe4; }
+.prediction-summary li { display: inline-flex; align-items: center; gap: 6px; }
+.prediction-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.probe-prediction { margin-top: 14px; padding-top: 12px; border-top: 1px solid #2d3b49; display: grid; gap: 8px; }
+.probe-target-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #c0cbd6; font-size: 0.9rem; }
+.probe-target-input-group { display: inline-flex; align-items: center; gap: 6px; }
+.probe-target-input-group input { width: 78px; background: #121820; color: inherit; border: 1px solid #455462; border-radius: 6px; padding: 6px 8px; font: inherit; font-variant-numeric: tabular-nums; text-align: right; }
+.probe-target-readonly { color: #f2f5f8; font-variant-numeric: tabular-nums; }
+.probe-heat-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.probe-heat-status { font-size: 0.85rem; color: #b1bfcd; }
+.probe-heat-actions { display: inline-flex; gap: 6px; }
+.compact-btn { min-width: 0; min-height: 32px; padding: 4px 10px; border: 1px solid #455462; border-radius: 6px; font-size: 0.82rem; color: #d1dbe4; }
+.compact-btn:hover:not(:disabled) { background: #263442; }
+.heat-start-btn { border-color: #3f786d; color: #9ff4e3; background: rgba(41, 73, 65, 0.35); }
+.heat-start-btn:hover:not(:disabled) { background: #294941; }
+.prediction-eta { margin: 0; font-size: 0.88rem; color: #b1bfcd; font-variant-numeric: tabular-nums; }
+.prediction-eta-active { color: #67ddc7; font-weight: 600; }
+.prediction-eta-reached { color: #9ff4e3; font-weight: 600; }
+.prediction-eta-warn { color: #ffd3bc; }
+.probe-prediction-error { margin: 0; font-size: 0.82rem; color: #ffd3bc; }
 .temperature-chart { height: 280px; width: 100%; margin-top: 18px; }
 .session-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }
 .session-controls button, .session-list button { border: 1px solid #455462; padding: 6px 12px; }

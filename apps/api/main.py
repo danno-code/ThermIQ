@@ -254,11 +254,12 @@ def create_app(
     @app.get("/api/v1/telemetry/history")
     async def telemetry_history(
         window_seconds: Annotated[int, Query(ge=60, le=86400)] = 600,
+        include_shaft: bool = False,
     ) -> RelayHistory:
         if store is None:
             return RelayHistory(snapshots=[], bucket_seconds=2, window_seconds=window_seconds)
         def load_history() -> RelayHistory:
-            history = store.history(window_seconds)
+            history = store.history(window_seconds, include_shaft=include_shaft)
             if not history.snapshots:
                 return history
             return history.model_copy(update={"snapshots": [probes.apply(item) for item in history.snapshots]})

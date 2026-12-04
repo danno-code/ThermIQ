@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { LineChart, type LineSeriesOption } from 'echarts/charts'
 import {
   AriaComponent, GridComponent, LegendComponent, MarkLineComponent, TooltipComponent,
@@ -10,19 +10,34 @@ import {
   formatRelativeAxisTick, formatRelativeOffset, mergeHistoryWindow, toRelativeSeriesData,
   type HistoryChannel, type HistoryWindowId,
 } from './history.ts'
+import {
+  PREDICTION_REFIT_INTERVAL_MS, buildAmbientProjectionPoints, celsiusToDisplay,
+  computePredictionWindow, formatPredictionSummary, predictProbe,
+  type PredictionWindow, type ProbePrediction,
+} from './prediction.ts'
 import type { Snapshot, Unit } from './telemetry.ts'
 
 use([AriaComponent, GridComponent, LegendComponent, MarkLineComponent, LineChart, TooltipComponent, CanvasRenderer])
 
 type Channel = HistoryChannel
-type ChartMode = 'standard' | 'scroll'
+type ChartMode = 'standard' | 'scroll' | 'prediction'
 type TooltipItem = {
   axisValue?: number | string
   marker?: string
+  seriesId?: string
   seriesName?: string
   value?: unknown
 }
+type PredictionFit = {
+  fitTimeMs: number
+  predictions: ProbePrediction[]
+  window: PredictionWindow
+  configKey: string
+  serverHistoryVersion: number
+}
+
 const colors = ['#67ddc7', '#8eb9ff', '#e5a2f5', '#ffbe76']
+const PREDICTION_HISTORY_WINDOW_MS = 4 * 60 * 60 * 1000
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => (
@@ -56,10 +71,48 @@ function formatScrollTooltip(params: unknown, anchorMs: number, unit: Unit): str
   return [header, ...rows].join('<br/>')
 }
 
+function formatPredictionTooltip(params: unknown, nowMs: number, unit: Unit): string {
+  const items = (Array.isArray(params) ? params : [params]) as TooltipItem[]
+  const first = items[0]
+  if (!first) return ''
+  const axisTs = Number(first.axisValue)
+  const pointTs = Number.isFinite(axisTs)
+    ? axisTs
+    : Array.isArray(first.value) && typeof first.value[0] === 'number'
+      ? first.value[0]
+      : Number.NaN
+  if (!Number.isFinite(pointTs)) return ''
+  const isFuture = pointTs > nowMs + 5_000
+  const clockLabel = new Date(pointTs).toLocaleTimeString()
+  const header = isFuture ? `${escapeHtml(clockLabel)} (projected)` : escapeHtml(clockLabel)
+  const rows = items.map((item) => {
+    const raw = Array.isArray(item.value) ? item.value[1] : item.value
+    const formatted = typeof raw === 'number' && Number.isFinite(raw) ? `${raw}°${unit}` : '—'
+    const isForecastSeries = typeof item.seriesId === 'string' && item.seriesId.endsWith(':forecast')
+    const suffix = isForecastSeries && !isFuture ? ' (projected)' : ''
+    return `${item.marker ?? ''}${escapeHtml(item.seriesName ?? '')}${suffix}: <strong>${formatted}</strong>`
+  })
+  return [header, ...rows].join('<br/>')
+}
+
 type Timeline = { start: number; end: number; playhead: number; events: { time: number; label: string }[] }
 
-export default function TemperatureChart({ history, unit, saved = false, timeline }: {
-  history: Snapshot[]; unit: Unit; saved?: boolean; timeline?: Timeline
+export default function TemperatureChart({
+  history,
+  unit,
+  saved = false,
+  timeline,
+  readOnly = false,
+  onPredictionsChange,
+  onStartAllOnHeat,
+}: {
+  history: Snapshot[]
+  unit: Unit
+  saved?: boolean
+  timeline?: Timeline
+  readOnly?: boolean
+  onPredictionsChange?: (predictions: Record<string, ProbePrediction>) => void
+  onStartAllOnHeat?: () => Promise<void>
 }) {
   const titleId = useId()
   const container = useRef<HTMLDivElement>(null)
@@ -67,36 +120,124 @@ export default function TemperatureChart({ history, unit, saved = false, timelin
   const [channel, setChannel] = useState<Channel>('food_core')
   const [windowId, setWindowId] = useState<HistoryWindowId>('10m')
   const [mode, setMode] = useState<ChartMode>('standard')
+  const [startingAll, setStartingAll] = useState(false)
   const effectiveMode: ChartMode = saved ? 'standard' : mode
   const previousMode = useRef<ChartMode>(effectiveMode)
-  const [serverHistory, setServerHistory] = useState<{ snapshots: Snapshot[]; bucketSeconds: number }>({
-    snapshots: [], bucketSeconds: 2,
+  const [serverHistory, setServerHistory] = useState<{
+    snapshots: Snapshot[]; bucketSeconds: number; version: number
+  }>({
+    snapshots: [], bucketSeconds: 2, version: 0,
   })
+  const [predictionFit, setPredictionFit] = useState<PredictionFit | null>(null)
+
   const selectedWindow = HISTORY_WINDOWS.find((option) => option.id === windowId) ?? HISTORY_WINDOWS[1]
   const latestFeed = history.at(-1)
   const feedKey = latestFeed ? `${latestFeed.source}:${latestFeed.device_id}` : ''
+  const probes = latestFeed?.probes ?? []
+
+  const hasActiveTargets = probes.some(
+    (probe) => probe.target_temp_c != null && probe.prediction_started_at != null,
+  )
+  const needsPredictions = !saved && (effectiveMode === 'prediction' || hasActiveTargets)
+  const fetchWindowSeconds = effectiveMode === 'prediction'
+    ? Math.round(PREDICTION_HISTORY_WINDOW_MS / 1000)
+    : needsPredictions
+      ? Math.max(Math.round(selectedWindow.ms / 1000), Math.round(PREDICTION_HISTORY_WINDOW_MS / 1000))
+      : Math.round(selectedWindow.ms / 1000)
 
   useEffect(() => {
     if (saved) return
     const controller = new AbortController()
-    const seconds = Math.round(selectedWindow.ms / 1000)
-    fetch(`/api/v1/telemetry/history?window_seconds=${seconds}`, {
+    const shaftParam = needsPredictions ? '&include_shaft=true' : ''
+    fetch(`/api/v1/telemetry/history?window_seconds=${fetchWindowSeconds}${shaftParam}`, {
       cache: 'no-store', signal: controller.signal,
     })
       .then((response) => response.ok ? response.json() : null)
       .then((body: { snapshots?: Snapshot[]; bucket_seconds?: number } | null) => {
         if (!controller.signal.aborted && body && Array.isArray(body.snapshots)) {
-          setServerHistory({ snapshots: body.snapshots, bucketSeconds: body.bucket_seconds ?? 2 })
+          setServerHistory((prev) => ({
+            snapshots: body.snapshots!,
+            bucketSeconds: body.bucket_seconds ?? 2,
+            version: prev.version + 1,
+          }))
         }
       })
       .catch(() => {})
     return () => controller.abort()
-  }, [feedKey, saved, selectedWindow.ms])
+  }, [feedKey, fetchWindowSeconds, needsPredictions, saved])
 
   const nowMs = Date.now()
+  const activeMergeMs = effectiveMode === 'prediction'
+    ? PREDICTION_HISTORY_WINDOW_MS
+    : selectedWindow.ms
   const { snapshots: visibleHistory, stride, recentCutoff } = saved
     ? { snapshots: history, stride: 1, recentCutoff: 0 }
-    : mergeHistoryWindow(serverHistory.snapshots, history, selectedWindow.ms, nowMs)
+    : mergeHistoryWindow(
+      serverHistory.snapshots,
+      history,
+      activeMergeMs,
+      nowMs,
+      effectiveMode === 'prediction' ? 900 : 600,
+    )
+
+  const predictionSourceHistory = useMemo(() => {
+    if (!needsPredictions) return []
+    if (effectiveMode === 'prediction') return visibleHistory
+    return mergeHistoryWindow(
+      serverHistory.snapshots,
+      history,
+      PREDICTION_HISTORY_WINDOW_MS,
+      nowMs,
+      900,
+    ).snapshots
+  }, [effectiveMode, history, needsPredictions, nowMs, serverHistory.snapshots, visibleHistory])
+
+  const predictionConfigKey = useMemo(() => (
+    `${feedKey}|${probes.map((p) => `${p.id}:${p.name}:${p.target_temp_c ?? ''}:${p.prediction_started_at ?? ''}`).join(',')}`
+  ), [feedKey, probes])
+
+  // Re-fit predictions every 30 seconds, or immediately on config / mode / backfill change.
+  useEffect(() => {
+    if (!needsPredictions) {
+      if (predictionFit !== null) {
+        setPredictionFit(null)
+        onPredictionsChange?.({})
+      }
+      return
+    }
+    const shouldRefit = predictionFit === null
+      || predictionFit.configKey !== predictionConfigKey
+      || predictionFit.serverHistoryVersion !== serverHistory.version
+      || nowMs - predictionFit.fitTimeMs >= PREDICTION_REFIT_INTERVAL_MS
+
+    if (!shouldRefit) return
+
+    const fitTimeMs = nowMs
+    const predictions = probes.map((probe) => (
+      predictProbe(predictionSourceHistory, probe, fitTimeMs)
+    ))
+    const window = computePredictionWindow(predictions, fitTimeMs)
+    const nextFit: PredictionFit = {
+      fitTimeMs,
+      predictions,
+      window,
+      configKey: predictionConfigKey,
+      serverHistoryVersion: serverHistory.version,
+    }
+    setPredictionFit(nextFit)
+    if (onPredictionsChange) {
+      onPredictionsChange(Object.fromEntries(predictions.map((p) => [p.probeId, p])))
+    }
+  }, [
+    needsPredictions,
+    nowMs,
+    onPredictionsChange,
+    predictionConfigKey,
+    predictionFit,
+    predictionSourceHistory,
+    probes,
+    serverHistory.version,
+  ])
 
   const validTimestamps = visibleHistory.flatMap((snapshot) => (
     snapshot.readings.some((entry) => entry.sensor_type === channel && entry.quality === 'valid')
@@ -109,7 +250,12 @@ export default function TemperatureChart({ history, unit, saved = false, timelin
 
   let subtitle = `Saved cook history · ${sourceLabel}`
   if (!saved) {
-    if (earliestValid === undefined) {
+    if (effectiveMode === 'prediction') {
+      const fitLabel = predictionFit
+        ? `Updated ${new Date(predictionFit.fitTimeMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })} · Refits every 30s`
+        : 'Preparing projection…'
+      subtitle = `Auto-sized prediction window · ${fitLabel} · ${sourceLabel}`
+    } else if (earliestValid === undefined) {
       subtitle = `No valid readings in the last ${selectedWindow.label} · ${sourceLabel}`
     } else {
       const spanMs = Math.min(selectedWindow.ms, Math.max(0, anchorNow - earliestValid))
@@ -135,17 +281,169 @@ export default function TemperatureChart({ history, unit, saved = false, timelin
 
   const scrollNowMs = effectiveMode === 'scroll' ? nowMs : 0
   const scrollFallbackAnchorMs = effectiveMode === 'scroll' ? anchorNow : 0
+  const predictionLiveNowMs = effectiveMode === 'prediction' ? nowMs : 0
 
   useEffect(() => {
     const latest = visibleHistory.at(-1) ?? latestFeed
-    const probes = latest?.probes ?? []
-    const rawSeries = probes.map((probe) => ({
+    const activeProbes = latest?.probes ?? []
+    const isScroll = effectiveMode === 'scroll'
+    const isPrediction = effectiveMode === 'prediction'
+
+    const modeChanged = previousMode.current !== effectiveMode
+    previousMode.current = effectiveMode
+
+    if (isPrediction) {
+      const predWindow = predictionFit?.window ?? {
+        startMs: predictionLiveNowMs - 10 * 60_000,
+        endMs: predictionLiveNowMs + 15 * 60_000,
+        fitTimeMs: predictionLiveNowMs,
+      }
+      const predictionsByProbe = new Map(
+        (predictionFit?.predictions ?? []).map((entry) => [entry.probeId, entry]),
+      )
+
+      // Collect unique "On heat" timestamps inside the visible actual range.
+      const heatStartMarkers = [...new Set(
+        activeProbes
+          .map((p) => (p.prediction_started_at ? Date.parse(p.prediction_started_at) : Number.NaN))
+          .filter((ts) => Number.isFinite(ts) && ts >= predWindow.startMs && ts <= predictionLiveNowMs),
+      )]
+
+      const series: LineSeriesOption[] = []
+      activeProbes.forEach((probe, index) => {
+        const color = colors[index % colors.length]
+        const pred = predictionsByProbe.get(probe.id)
+        const actualAll = buildProbeSeriesData(visibleHistory, probe.id, channel, unit, {
+          saved: false, recentCutoff, stride, bucketSeconds: serverHistory.bucketSeconds,
+        })
+        const actual = actualAll.filter(([ts]) => ts >= predWindow.startMs)
+
+        const markLineData: Record<string, unknown>[] = []
+        if (index === 0) {
+          markLineData.push({
+            xAxis: predictionLiveNowMs,
+            name: 'Now',
+            lineStyle: { color: '#9fb0c0', type: 'solid', width: 1 },
+            label: { show: true, formatter: 'Now', color: '#c0cbd6', position: 'insideEndTop' },
+          })
+          for (const startTs of heatStartMarkers) {
+            markLineData.push({
+              xAxis: startTs,
+              name: 'On heat',
+              lineStyle: { color: '#ffbe76', type: 'dotted', width: 1 },
+              label: { show: true, formatter: 'On heat', color: '#ffbe76', position: 'insideStartTop' },
+            })
+          }
+        }
+        if (
+          channel === 'food_core'
+          && probe.target_temp_c != null
+          && Number.isFinite(probe.target_temp_c)
+          && pred
+          && pred.state !== 'disabled'
+          && pred.state !== 'not_started'
+        ) {
+          const targetDisplay = celsiusToDisplay(probe.target_temp_c, unit)
+          markLineData.push({
+            yAxis: targetDisplay,
+            name: `${probe.name} target`,
+            lineStyle: { color, type: 'dotted', width: 1, opacity: 0.7 },
+            label: {
+              show: true,
+              formatter: `${targetDisplay}°${unit}`,
+              color,
+              position: 'insideEndTop',
+            },
+          })
+        }
+
+        series.push({
+          id: probe.id,
+          name: probe.name,
+          type: 'line',
+          animation: false,
+          itemStyle: { color },
+          lineStyle: { color, width: 2 },
+          showSymbol: actual.length < 3,
+          markLine: markLineData.length > 0 ? {
+            symbol: 'none',
+            silent: true,
+            animation: false,
+            data: markLineData as never,
+          } : undefined,
+          data: actual,
+        })
+
+        // Dashed forecast anchored to last 30s fit (Option A: live solid line fills in alongside it).
+        if (channel === 'food_core') {
+          if (pred && (pred.state === 'estimated' || pred.state === 'beyond_horizon') && pred.points.length >= 2) {
+            series.push({
+              id: `${probe.id}:forecast`,
+              name: probe.name,
+              type: 'line',
+              animation: false,
+              showSymbol: false,
+              itemStyle: { color },
+              lineStyle: { color, type: 'dashed', width: 2, opacity: 0.85 },
+              data: pred.points.map(([ts, tempC]) => [ts, celsiusToDisplay(tempC, unit)]),
+            })
+          }
+        } else if (pred && pred.ambient.state !== 'unavailable') {
+          const ambPoints = buildAmbientProjectionPoints(
+            pred.ambient,
+            predWindow.fitTimeMs,
+            predWindow.endMs,
+            unit,
+          )
+          if (ambPoints.length >= 2) {
+            series.push({
+              id: `${probe.id}:forecast`,
+              name: probe.name,
+              type: 'line',
+              animation: false,
+              showSymbol: false,
+              itemStyle: { color },
+              lineStyle: { color, type: 'dashed', width: 2, opacity: 0.85 },
+              data: ambPoints,
+            })
+          }
+        }
+      })
+
+      chart.current?.setOption({
+        animation: false,
+        aria: { enabled: true },
+        color: colors,
+        textStyle: { color: '#d1dbe4' },
+        tooltip: {
+          trigger: 'axis',
+          formatter: (params: unknown) => formatPredictionTooltip(params, predictionLiveNowMs, unit),
+        },
+        legend: { data: activeProbes.map((p) => p.name), textStyle: { color: '#d1dbe4' } },
+        grid: { left: 60, right: 26, top: 52, bottom: 34 },
+        xAxis: {
+          type: 'time',
+          min: predWindow.startMs,
+          max: predWindow.endMs,
+          axisLabel: { color: '#c0cbd6', hideOverlap: true },
+        },
+        yAxis: {
+          type: 'value',
+          scale: true,
+          axisLabel: { color: '#c0cbd6', formatter: `{value}°${unit}` },
+          splitLine: { lineStyle: { color: '#374655' } },
+        },
+        series,
+      }, modeChanged ? { notMerge: true } : { replaceMerge: ['series'] })
+      return
+    }
+
+    const rawSeries = activeProbes.map((probe) => ({
       probe,
       data: buildProbeSeriesData(visibleHistory, probe.id, channel, unit, {
         saved, recentCutoff, stride, bucketSeconds: serverHistory.bucketSeconds,
       }),
     }))
-    const isScroll = effectiveMode === 'scroll'
     const scrollAnchorMs = isScroll
       ? computeScrollAnchorMs(scrollNowMs, rawSeries.map((entry) => entry.data), scrollFallbackAnchorMs)
       : 0
@@ -169,9 +467,6 @@ export default function TemperatureChart({ history, unit, saved = false, timelin
       data: isScroll ? toRelativeSeriesData(data, scrollAnchorMs) : data,
     }))
 
-    const modeChanged = previousMode.current !== effectiveMode
-    previousMode.current = effectiveMode
-
     chart.current?.setOption({
       animation: !isScroll,
       aria: { enabled: true },
@@ -181,7 +476,7 @@ export default function TemperatureChart({ history, unit, saved = false, timelin
         trigger: 'axis',
         formatter: (params: unknown) => formatScrollTooltip(params, scrollAnchorMs, unit),
       } : { trigger: 'axis' },
-      legend: { textStyle: { color: '#d1dbe4' } },
+      legend: { data: activeProbes.map((p) => p.name), textStyle: { color: '#d1dbe4' } },
       grid: { left: 60, right: 22, top: 52, bottom: 34 },
       xAxis: isScroll ? {
         type: 'value',
@@ -213,10 +508,21 @@ export default function TemperatureChart({ history, unit, saved = false, timelin
       series,
     }, modeChanged ? { notMerge: true } : { replaceMerge: ['series'] })
   }, [
-    channel, effectiveMode, latestFeed, recentCutoff, saved, scrollFallbackAnchorMs, scrollNowMs,
+    channel, effectiveMode, latestFeed, predictionFit, predictionLiveNowMs,
+    recentCutoff, saved, scrollFallbackAnchorMs, scrollNowMs,
     selectedWindow.ms, selectedWindow.tickMs, serverHistory.bucketSeconds, stride,
     timeline, unit, visibleHistory,
   ])
+
+  async function handleStartAll() {
+    if (!onStartAllOnHeat) return
+    setStartingAll(true)
+    try {
+      await onStartAllOnHeat()
+    } finally {
+      setStartingAll(false)
+    }
+  }
 
   return (
     <section className="history" aria-labelledby={titleId}>
@@ -233,11 +539,17 @@ export default function TemperatureChart({ history, unit, saved = false, timelin
                 <select value={mode} onChange={(event) => setMode(event.target.value as ChartMode)}>
                   <option value="standard">Standard</option>
                   <option value="scroll">Scrolling</option>
+                  <option value="prediction">Prediction</option>
                 </select>
               </label>
-              <label>
+              <label className={effectiveMode === 'prediction' ? 'control-disabled' : undefined}>
                 Window
-                <select value={windowId} onChange={(event) => setWindowId(event.target.value as HistoryWindowId)}>
+                <select
+                  value={windowId}
+                  disabled={effectiveMode === 'prediction'}
+                  title={effectiveMode === 'prediction' ? 'Window is auto-sized in Prediction mode' : undefined}
+                  onChange={(event) => setWindowId(event.target.value as HistoryWindowId)}
+                >
                   {HISTORY_WINDOWS.map((option) => (
                     <option key={option.id} value={option.id}>{option.label}</option>
                   ))}
@@ -252,8 +564,49 @@ export default function TemperatureChart({ history, unit, saved = false, timelin
               <option value="ambient">Ambient</option>
             </select>
           </label>
+          {effectiveMode === 'prediction' && !readOnly && onStartAllOnHeat && probes.length > 0 && (
+            <button
+              type="button"
+              disabled={startingAll}
+              title="Mark all probes as placed on/in heat right now"
+              onClick={() => void handleStartAll()}
+            >
+              {startingAll ? 'Starting…' : 'All on heat now'}
+            </button>
+          )}
         </div>
       </div>
+      {effectiveMode === 'prediction' && predictionFit && (
+        <ul className="prediction-summary" aria-label="Prediction readouts">
+          {predictionFit.predictions.map((entry, index) => {
+            const color = colors[index % colors.length]
+            if (channel === 'ambient') {
+              const steadyText = entry.ambient.steadyStateC != null
+                ? `${celsiusToDisplay(entry.ambient.steadyStateC, unit)}°${unit} (${entry.ambient.state})`
+                : 'Unavailable'
+              return (
+                <li key={entry.probeId}>
+                  <span className="prediction-dot" style={{ background: color }} aria-hidden="true" />
+                  <strong>{entry.probeName}</strong>: steady ambient {steadyText}
+                </li>
+              )
+            }
+            const targetText = entry.targetTempC != null
+              ? `→ ${celsiusToDisplay(entry.targetTempC, unit)}°${unit}`
+              : ''
+            const modelTag = entry.state === 'estimated' && entry.model === 'two_node'
+              ? ` · ${entry.submergedShaftCount} shaft`
+              : ''
+            return (
+              <li key={entry.probeId}>
+                <span className="prediction-dot" style={{ background: color }} aria-hidden="true" />
+                <strong>{entry.probeName}</strong>{targetText ? ` ${targetText}` : ''}:{' '}
+                <span>{formatPredictionSummary(entry, unit)}{modelTag}</span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
       <div ref={container} className="temperature-chart" />
     </section>
   )

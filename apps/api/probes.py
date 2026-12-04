@@ -1,19 +1,38 @@
 import sqlite3
 from contextlib import closing
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, Field, FiniteFloat, StringConstraints
 
 from telemetry import TelemetrySnapshot
 
 ProbeText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+TargetTemperature = Annotated[FiniteFloat, Field(ge=-100, le=1000)]
 
 
 class ProbePreference(BaseModel):
     probe_id: ProbeText
     name: ProbeText
     sort_order: int = Field(default=0, ge=0, le=1000)
+
+
+class ProbePredictionUpdate(BaseModel):
+    target_temp_c: TargetTemperature | None = None
+    started_at: AwareDatetime | None = None
+    start_now: bool = False
+
+
+class ProbePredictionStartRequest(BaseModel):
+    probe_ids: Annotated[list[ProbeText], Field(min_length=1, max_length=32)]
+    started_at: AwareDatetime | None = None
+
+
+class ProbePredictionState(BaseModel):
+    probe_id: ProbeText
+    target_temp_c: TargetTemperature | None = None
+    started_at: AwareDatetime | None = None
 
 
 class ProbeStore:
@@ -29,6 +48,16 @@ class ProbeStore:
                     sort_order INTEGER NOT NULL
                 )
             """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS probe_targets (
+                    probe_id TEXT PRIMARY KEY,
+                    target_temp_c REAL,
+                    started_at TEXT
+                )
+            """)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(probe_targets)").fetchall()}
+            if "started_at" not in columns:
+                db.execute("ALTER TABLE probe_targets ADD COLUMN started_at TEXT")
 
     def list_preferences(self) -> list[ProbePreference]:
         with closing(sqlite3.connect(self.path)) as db:
@@ -43,6 +72,109 @@ class ProbeStore:
                     "SELECT probe_id, name, sort_order FROM probe_preferences ORDER BY sort_order ASC, probe_id ASC"
                 )
             ]
+
+    def list_predictions(self) -> dict[str, ProbePredictionState]:
+        with closing(sqlite3.connect(self.path)) as db:
+            exists = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'probe_targets'"
+            ).fetchone()
+            if not exists:
+                return {}
+            columns = {row[1] for row in db.execute("PRAGMA table_info(probe_targets)").fetchall()}
+            if "started_at" not in columns:
+                rows = [
+                    (probe_id, target_temp_c, None)
+                    for probe_id, target_temp_c in db.execute(
+                        "SELECT probe_id, target_temp_c FROM probe_targets ORDER BY probe_id ASC"
+                    )
+                ]
+            else:
+                rows = db.execute(
+                    "SELECT probe_id, target_temp_c, started_at FROM probe_targets ORDER BY probe_id ASC"
+                ).fetchall()
+            return {
+                probe_id: ProbePredictionState(
+                    probe_id=probe_id,
+                    target_temp_c=None if target_temp_c is None else float(target_temp_c),
+                    started_at=None if started_at is None else datetime.fromisoformat(started_at).astimezone(UTC),
+                )
+                for probe_id, target_temp_c, started_at in rows
+            }
+
+    def update_prediction(self, probe_id: str, update: ProbePredictionUpdate) -> ProbePredictionState:
+        cleaned = probe_id.strip()
+        if not cleaned or len(cleaned) > 100:
+            raise HTTPException(422, "Invalid probe identifier")
+        self.initialize()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            existing = db.execute(
+                "SELECT target_temp_c, started_at FROM probe_targets WHERE probe_id = ?",
+                (cleaned,),
+            ).fetchone()
+            target_c: float | None = None if existing is None or existing[0] is None else float(existing[0])
+            started_iso: str | None = None if existing is None else existing[1]
+
+            if "target_temp_c" in update.model_fields_set:
+                target_c = None if update.target_temp_c is None else round(float(update.target_temp_c), 2)
+            if update.start_now:
+                started_iso = datetime.now(UTC).isoformat()
+            elif "started_at" in update.model_fields_set:
+                started_iso = None if update.started_at is None else update.started_at.astimezone(UTC).isoformat()
+
+            if target_c is None and started_iso is None:
+                db.execute("DELETE FROM probe_targets WHERE probe_id = ?", (cleaned,))
+            else:
+                db.execute(
+                    """
+                    INSERT INTO probe_targets(probe_id, target_temp_c, started_at) VALUES (?, ?, ?)
+                    ON CONFLICT(probe_id) DO UPDATE SET
+                        target_temp_c = excluded.target_temp_c,
+                        started_at = excluded.started_at
+                    """,
+                    (cleaned, target_c, started_iso),
+                )
+        return ProbePredictionState(
+            probe_id=cleaned,
+            target_temp_c=target_c,
+            started_at=None if started_iso is None else datetime.fromisoformat(started_iso).astimezone(UTC),
+        )
+
+    def start_predictions(
+        self, probe_ids: list[str], started_at: datetime | None = None
+    ) -> list[ProbePredictionState]:
+        cleaned_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in probe_ids:
+            cleaned = raw_id.strip()
+            if not cleaned or len(cleaned) > 100:
+                raise HTTPException(422, "Invalid probe identifier")
+            if cleaned not in seen:
+                seen.add(cleaned)
+                cleaned_ids.append(cleaned)
+        timestamp = (started_at or datetime.now(UTC)).astimezone(UTC)
+        started_iso = timestamp.isoformat()
+        self.initialize()
+        results: list[ProbePredictionState] = []
+        with closing(sqlite3.connect(self.path)) as db, db:
+            for cleaned in cleaned_ids:
+                existing = db.execute(
+                    "SELECT target_temp_c FROM probe_targets WHERE probe_id = ?",
+                    (cleaned,),
+                ).fetchone()
+                target_c = None if existing is None or existing[0] is None else float(existing[0])
+                db.execute(
+                    """
+                    INSERT INTO probe_targets(probe_id, target_temp_c, started_at) VALUES (?, ?, ?)
+                    ON CONFLICT(probe_id) DO UPDATE SET started_at = excluded.started_at
+                    """,
+                    (cleaned, target_c, started_iso),
+                )
+                results.append(
+                    ProbePredictionState(
+                        probe_id=cleaned, target_temp_c=target_c, started_at=timestamp
+                    )
+                )
+        return results
 
     def replace(self, items: list[ProbePreference]) -> list[ProbePreference]:
         if len({item.probe_id for item in items}) != len(items):
@@ -62,12 +194,17 @@ class ProbeStore:
 
     def apply(self, snapshot: TelemetrySnapshot) -> TelemetrySnapshot:
         preferences = self.list_preferences()
-        if not preferences:
+        predictions = self.list_predictions()
+        if not preferences and not predictions:
             return snapshot
         by_id = {item.probe_id: item for item in preferences}
         fallback_rank = len(preferences)
         ordered = [
-            probe.model_copy(update={"name": by_id[probe.id].name}) if probe.id in by_id else probe
+            probe.model_copy(update={
+                "name": by_id[probe.id].name if probe.id in by_id else probe.name,
+                "target_temp_c": predictions[probe.id].target_temp_c if probe.id in predictions else None,
+                "prediction_started_at": predictions[probe.id].started_at if probe.id in predictions else None,
+            })
             for _, probe in sorted(
                 enumerate(snapshot.probes),
                 key=lambda entry: (
@@ -89,5 +226,17 @@ def probes_router(store: ProbeStore) -> APIRouter:
     @router.put("")
     def save_probes(items: Annotated[list[ProbePreference], Field(max_length=32)]) -> list[ProbePreference]:
         return store.replace(items)
+
+    @router.get("/predictions")
+    def list_predictions() -> dict[str, ProbePredictionState]:
+        return store.list_predictions()
+
+    @router.post("/predictions/start")
+    def start_predictions(request: ProbePredictionStartRequest) -> list[ProbePredictionState]:
+        return store.start_predictions(request.probe_ids, request.started_at)
+
+    @router.put("/{probe_id}/prediction")
+    def save_prediction(probe_id: str, update: ProbePredictionUpdate) -> ProbePredictionState:
+        return store.update_prediction(probe_id, update)
 
     return router

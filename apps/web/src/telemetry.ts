@@ -11,11 +11,18 @@ export type Reading = {
   quality: 'valid' | 'missing' | 'invalid' | 'stale' | 'unsupported'
 }
 
+export type ProbeInfo = {
+  id: string
+  name: string
+  target_temp_c?: number | null
+  prediction_started_at?: string | null
+}
+
 export type Snapshot = {
   source: 'simulator' | 'ble'
   device_id: string
   observed_at: string
-  probes: { id: string; name: string }[]
+  probes: ProbeInfo[]
   readings: Reading[]
 }
 

@@ -46,6 +46,10 @@ produce four probes automatically.
   `probe_tip_1_temperature` through `probe_tip_4_temperature`, `battery_percent`
   and `soc_temperature`. Temperatures are in Celsius. Keep food core separate
   from shaft channels and keep battery and SoC separate from food readings.
+  Physical CQ60 probe checks confirm the shaft sensor layout runs from the tip
+  (`probe_tip_1_temperature`, `sensor_index: 0`, Shaft 1) outward to the sensor
+  closest to the ambient handle (`probe_tip_4_temperature`, `sensor_index: 3`,
+  Shaft 4).
 - Omit channels absent from the current advertisement. Use JSON `null` for a
   channel explicitly reported as missing. Decode device sentinels before
   sending values. At least one channel is required.

@@ -394,37 +394,71 @@ class RelayStore:
             readings=readings, observed_at=max(reading.measured_at for reading in readings),
         )
 
-    def history(self, window_seconds: int, max_points: int = 450) -> RelayHistory:
+    def history(
+        self, window_seconds: int, max_points: int = 450, *, include_shaft: bool = False
+    ) -> RelayHistory:
         now = datetime.now(UTC)
         cutoff = now - timedelta(seconds=window_seconds)
         now_us = _to_us(now)
         cutoff_us = _to_us(cutoff)
         bucket_seconds = max(2, (window_seconds + max_points - 1) // max_points)
         with closing(sqlite3.connect(self.path)) as db:
-            rows = db.execute("""
-                SELECT p.probe_id, k.measured_us, k.received_us,
-                       k.food_temperature, k.ambient_temperature
-                FROM relay_packets AS k
-                JOIN relay_probes AS p ON p.id = k.probe_pk
-                WHERE k.simulated = ?
-                  AND (k.food_temperature IS NOT NULL OR k.ambient_temperature IS NOT NULL)
-                  AND k.measured_us >= ?
-                  AND k.measured_us <= ?
-                ORDER BY k.measured_us ASC, k.received_us ASC, k.sample_id ASC
-            """, (int(self.simulated), cutoff_us, now_us)).fetchall()
+            if include_shaft:
+                rows = db.execute("""
+                    SELECT p.probe_id, k.measured_us, k.received_us,
+                           k.food_temperature, k.ambient_temperature,
+                           k.probe_tip_1_temperature, k.probe_tip_2_temperature,
+                           k.probe_tip_3_temperature, k.probe_tip_4_temperature
+                    FROM relay_packets AS k
+                    JOIN relay_probes AS p ON p.id = k.probe_pk
+                    WHERE k.simulated = ?
+                      AND (
+                        k.food_temperature IS NOT NULL
+                        OR k.ambient_temperature IS NOT NULL
+                        OR k.probe_tip_1_temperature IS NOT NULL
+                        OR k.probe_tip_2_temperature IS NOT NULL
+                        OR k.probe_tip_3_temperature IS NOT NULL
+                        OR k.probe_tip_4_temperature IS NOT NULL
+                      )
+                      AND k.measured_us >= ?
+                      AND k.measured_us <= ?
+                    ORDER BY k.measured_us ASC, k.received_us ASC, k.sample_id ASC
+                """, (int(self.simulated), cutoff_us, now_us)).fetchall()
+            else:
+                rows = db.execute("""
+                    SELECT p.probe_id, k.measured_us, k.received_us,
+                           k.food_temperature, k.ambient_temperature
+                    FROM relay_packets AS k
+                    JOIN relay_probes AS p ON p.id = k.probe_pk
+                    WHERE k.simulated = ?
+                      AND (k.food_temperature IS NOT NULL OR k.ambient_temperature IS NOT NULL)
+                      AND k.measured_us >= ?
+                      AND k.measured_us <= ?
+                    ORDER BY k.measured_us ASC, k.received_us ASC, k.sample_id ASC
+                """, (int(self.simulated), cutoff_us, now_us)).fetchall()
 
         buckets: dict[int, dict[tuple[str, str], tuple[datetime, datetime, float]]] = {}
         channel_buckets: dict[tuple[str, str], list[int]] = {}
         known_probes: dict[str, Probe] = {}
-        for probe_id, measured_us, received_us, food_temp, ambient_temp in rows:
+        selected_channels = (
+            (
+                "food_temperature",
+                "ambient_temperature",
+                "probe_tip_1_temperature",
+                "probe_tip_2_temperature",
+                "probe_tip_3_temperature",
+                "probe_tip_4_temperature",
+            )
+            if include_shaft
+            else ("food_temperature", "ambient_temperature")
+        )
+        for row in rows:
+            probe_id, measured_us, received_us, *channel_values = row
             measured_at = _from_us(measured_us)
             received_at = _from_us(received_us)
             known_probes.setdefault(probe_id, Probe(id=probe_id, name=probe_id))
             bucket_id = (measured_us // 1_000_000) // bucket_seconds
-            for channel, value in (
-                ("food_temperature", food_temp),
-                ("ambient_temperature", ambient_temp),
-            ):
+            for channel, value in zip(selected_channels, channel_values):
                 if value is None:
                     continue
                 key = (probe_id, channel)

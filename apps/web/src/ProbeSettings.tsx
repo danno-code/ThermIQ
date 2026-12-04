@@ -46,9 +46,16 @@ export default function ProbeSettings({ probes, onSaved }: {
       })
       const body = await response.json()
       if (!response.ok) throw new Error(typeof body.detail === 'string' ? body.detail : 'Could not save probe names.')
-      const updated: ProbeItem[] = body.map((item: { probe_id: string; name: string }) => ({
-        id: item.probe_id, name: item.name,
-      }))
+      const byId = new Map(probes.map((probe) => [probe.id, probe]))
+      const updated: ProbeItem[] = body.map((item: { probe_id: string; name: string }) => {
+        const existing = byId.get(item.probe_id)
+        return {
+          id: item.probe_id,
+          name: item.name,
+          target_temp_c: existing?.target_temp_c ?? null,
+          prediction_started_at: existing?.prediction_started_at ?? null,
+        }
+      })
       onSaved(updated)
       setMessage('Probe names and order saved.')
       setOpen(false)

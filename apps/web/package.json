@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "test:e2e": "playwright test",
-    "test": "node --test src/telemetry.test.ts src/history.test.ts src/replay.test.ts src/heatMap.test.ts src/cookAnalysis.test.ts"
+    "test": "node --test src/telemetry.test.ts src/history.test.ts src/replay.test.ts src/heatMap.test.ts src/cookAnalysis.test.ts src/prediction.test.ts"
   },
   "dependencies": {
     "@react-three/drei": "10.7.9",

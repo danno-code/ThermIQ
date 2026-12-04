@@ -68,13 +68,96 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
         ) as client:
             snapshot = (await client.get("/api/v1/telemetry")).json()
             self.assertEqual(snapshot["probes"], [
-                {"id": "aa:bb:cc:dd:ee:01", "name": "Probe 1"},
-                {"id": "aa:bb:cc:dd:ee:02", "name": "Probe 2"},
-                {"id": "aa:bb:cc:dd:ee:03", "name": "Probe 3"},
-                {"id": "00:11:22:33:44:55", "name": "00:11:22:33:44:55"},
+                {"id": "aa:bb:cc:dd:ee:01", "name": "Probe 1", "target_temp_c": None, "prediction_started_at": None},
+                {"id": "aa:bb:cc:dd:ee:02", "name": "Probe 2", "target_temp_c": None, "prediction_started_at": None},
+                {"id": "aa:bb:cc:dd:ee:03", "name": "Probe 3", "target_temp_c": None, "prediction_started_at": None},
+                {"id": "00:11:22:33:44:55", "name": "00:11:22:33:44:55", "target_temp_c": None, "prediction_started_at": None},
             ])
             # Stable reading probe_id values remain untouched.
             self.assertEqual(
                 {reading["probe_id"] for reading in snapshot["readings"]},
                 {"aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02", "aa:bb:cc:dd:ee:03", "00:11:22:33:44:55"},
             )
+
+    async def test_probe_prediction_targets_and_start_time_persist_without_reordering(self):
+        directory = self.enterContext(TemporaryDirectory())
+        token = "test-only-token-" * 3
+        headers = {"Authorization": f"Bearer {token}"}
+        self.enterContext(patch.dict("os.environ", {
+            "THERMIQ_SESSION_DB": str(Path(directory) / "sessions.sqlite3"),
+            "THERMIQ_RELAY_DB": str(Path(directory) / "relay.sqlite3"),
+            "THERMIQ_RELAY_TOKEN": token,
+        }))
+
+        app = create_app("ble")
+        async with app.router.lifespan_context(app), AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            now = datetime.now(UTC).isoformat()
+            for probe_id in ("aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"):
+                self.assertEqual((await client.post("/api/v1/relay/readings", headers=headers, json={
+                    "sample_id": str(uuid4()), "probe_id": probe_id, "measured_at": now,
+                    "simulated": False, "values": {"food_temperature": 50.0, "ambient_temperature": 120.0},
+                })).status_code, 200)
+
+            # Reject out-of-range targets.
+            bad = await client.put("/api/v1/probes/aa:bb:cc:dd:ee:02/prediction", json={"target_temp_c": 1500.0})
+            self.assertEqual(bad.status_code, 422)
+
+            # Set target on probe 2 only: must not disturb default ordering.
+            updated = await client.put("/api/v1/probes/aa:bb:cc:dd:ee:02/prediction", json={"target_temp_c": 95.0})
+            self.assertEqual(updated.status_code, 200)
+            self.assertEqual(updated.json(), {
+                "probe_id": "aa:bb:cc:dd:ee:02",
+                "target_temp_c": 95.0,
+                "started_at": None,
+            })
+
+            # Mark probe 2 as placed on heat; target_temp_c must be preserved.
+            started = await client.put("/api/v1/probes/aa:bb:cc:dd:ee:02/prediction", json={"start_now": True})
+            self.assertEqual(started.status_code, 200)
+            started_body = started.json()
+            self.assertEqual(started_body["target_temp_c"], 95.0)
+            self.assertIsNotNone(started_body["started_at"])
+
+            # Bulk start both probes atomically with an explicit UTC timestamp.
+            cook_start = "2026-12-04T15:00:00+00:00"
+            bulk = await client.post("/api/v1/probes/predictions/start", json={
+                "probe_ids": ["aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"],
+                "started_at": cook_start,
+            })
+            self.assertEqual(bulk.status_code, 200)
+
+            # Renaming probes must preserve saved targets and start timestamps.
+            renamed = await client.put("/api/v1/probes", json=[
+                {"probe_id": "aa:bb:cc:dd:ee:01", "name": "Point"},
+                {"probe_id": "aa:bb:cc:dd:ee:02", "name": "Flat"},
+            ])
+            self.assertEqual(renamed.status_code, 200)
+
+        restarted = create_app("ble")
+        async with restarted.router.lifespan_context(restarted), AsyncClient(
+            transport=ASGITransport(app=restarted), base_url="http://test"
+        ) as client:
+            snapshot = (await client.get("/api/v1/telemetry")).json()
+            self.assertEqual([probe["id"] for probe in snapshot["probes"]], [
+                "aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02",
+            ])
+            self.assertEqual(snapshot["probes"][0]["name"], "Point")
+            self.assertIsNone(snapshot["probes"][0]["target_temp_c"])
+            self.assertEqual(snapshot["probes"][0]["prediction_started_at"], "2026-12-04T15:00:00Z")
+            self.assertEqual(snapshot["probes"][1]["name"], "Flat")
+            self.assertEqual(snapshot["probes"][1]["target_temp_c"], 95.0)
+            self.assertEqual(snapshot["probes"][1]["prediction_started_at"], "2026-12-04T15:00:00Z")
+
+            # Clear target back to N/A and clear started_at.
+            cleared = await client.put(
+                "/api/v1/probes/aa:bb:cc:dd:ee:02/prediction",
+                json={"target_temp_c": None, "started_at": None},
+            )
+            self.assertEqual(cleared.status_code, 200)
+            self.assertEqual(cleared.json(), {
+                "probe_id": "aa:bb:cc:dd:ee:02", "target_temp_c": None, "started_at": None,
+            })
+            predictions = (await client.get("/api/v1/probes/predictions")).json()
+            self.assertNotIn("aa:bb:cc:dd:ee:02", predictions)

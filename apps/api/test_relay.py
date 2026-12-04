@@ -308,3 +308,42 @@ class RelayTests(IsolatedAsyncioTestCase):
                         "values": {"food_temperature": 65.0},
                     }, headers=self.headers)
                     self.assertEqual(conflict.status_code, 409)
+
+    async def test_history_optionally_includes_internal_shaft_channels(self):
+        now = datetime.now(UTC)
+        async with self.client_for("ble_simulator") as client:
+            for offset, core in ((20, 40.0), (10, 41.2), (2, 42.5)):
+                res = await client.post("/api/v1/relay/readings", json={
+                    "sample_id": str(uuid4()),
+                    "probe_id": "probe-shaft",
+                    "measured_at": (now - timedelta(seconds=offset)).isoformat(),
+                    "simulated": True,
+                    "values": {
+                        "food_temperature": core,
+                        "ambient_temperature": 120.0,
+                        "probe_tip_1_temperature": core + 1.0,
+                        "probe_tip_2_temperature": core + 3.0,
+                        "probe_tip_3_temperature": core + 6.0,
+                        "probe_tip_4_temperature": 115.0,
+                    },
+                }, headers=self.headers)
+                self.assertEqual(res.status_code, 200)
+
+            default_hist = (await client.get("/api/v1/telemetry/history?window_seconds=300")).json()
+            default_types = {
+                r["sensor_type"]
+                for snap in default_hist["snapshots"]
+                for r in snap["readings"]
+            }
+            self.assertEqual(default_types, {"food_core", "ambient"})
+
+            shaft_hist = (
+                await client.get("/api/v1/telemetry/history?window_seconds=300&include_shaft=true")
+            ).json()
+            shaft_indices = {
+                r["sensor_index"]
+                for snap in shaft_hist["snapshots"]
+                for r in snap["readings"]
+                if r["sensor_type"] == "internal_shaft"
+            }
+            self.assertEqual(shaft_indices, {0, 1, 2, 3})
