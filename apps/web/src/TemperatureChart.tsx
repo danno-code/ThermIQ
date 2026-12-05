@@ -12,7 +12,7 @@ import {
 } from './history.ts'
 import {
   PREDICTION_REFIT_INTERVAL_MS, buildAmbientProjectionPoints, celsiusToDisplay,
-  computePredictionWindow, formatPredictionSummary, predictProbe,
+  computePredictionHistorySeconds, computePredictionWindow, formatPredictionSummary, predictProbe,
   type PredictionWindow, type ProbePrediction,
 } from './prediction.ts'
 import type { Snapshot, Unit } from './telemetry.ts'
@@ -135,14 +135,16 @@ export default function TemperatureChart({
   const feedKey = latestFeed ? `${latestFeed.source}:${latestFeed.device_id}` : ''
   const probes = latestFeed?.probes ?? []
 
+  const nowMs = Date.now()
   const hasActiveTargets = probes.some(
     (probe) => probe.target_temp_c != null && probe.prediction_started_at != null,
   )
   const needsPredictions = !saved && (effectiveMode === 'prediction' || hasActiveTargets)
+  const predictionHistorySeconds = needsPredictions ? computePredictionHistorySeconds(probes, nowMs) : 0
   const fetchWindowSeconds = effectiveMode === 'prediction'
-    ? Math.round(PREDICTION_HISTORY_WINDOW_MS / 1000)
+    ? predictionHistorySeconds
     : needsPredictions
-      ? Math.max(Math.round(selectedWindow.ms / 1000), Math.round(PREDICTION_HISTORY_WINDOW_MS / 1000))
+      ? Math.max(Math.round(selectedWindow.ms / 1000), predictionHistorySeconds)
       : Math.round(selectedWindow.ms / 1000)
 
   useEffect(() => {
@@ -166,9 +168,8 @@ export default function TemperatureChart({
     return () => controller.abort()
   }, [feedKey, fetchWindowSeconds, needsPredictions, saved])
 
-  const nowMs = Date.now()
   const activeMergeMs = effectiveMode === 'prediction'
-    ? PREDICTION_HISTORY_WINDOW_MS
+    ? Math.max(predictionHistorySeconds * 1000, PREDICTION_HISTORY_WINDOW_MS)
     : selectedWindow.ms
   const { snapshots: visibleHistory, stride, recentCutoff } = saved
     ? { snapshots: history, stride: 1, recentCutoff: 0 }
@@ -342,6 +343,7 @@ export default function TemperatureChart({
           && pred
           && pred.state !== 'disabled'
           && pred.state !== 'not_started'
+          && pred.state !== 'removed'
         ) {
           const targetDisplay = celsiusToDisplay(probe.target_temp_c, unit)
           markLineData.push({

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  buildAmbientProjectionPoints, computePredictionWindow, formatPredictionSummary,
-  formatRemainingDuration, predictAmbient, predictProbe, type SamplePoint,
+  buildAmbientProjectionPoints, computePredictionHistorySeconds, computePredictionWindow,
+  detectProbeRemoved, formatPredictionSummary, formatRemainingDuration,
+  predictAmbient, predictProbe, type SamplePoint,
 } from './prediction.ts'
 import type { Reading, Snapshot } from './telemetry.ts'
 
@@ -341,7 +342,7 @@ test('computePredictionWindow spans furthest active ETA and formats durations cl
     probeId: 'p1', probeName: 'P1', state: 'estimated' as const, model: 'two_node' as const,
     targetTempC: 74, startedAtMs: startMs, currentCoreC: 60,
     etaMs: fitMs + 20 * 60_000, remainingMs: 20 * 60_000, elapsedMs: 20 * 60_000,
-    steadyAmbientC: 120, submergedShaftCount: 2, points: [], ambient: dummyAmbient,
+    steadyAmbientC: 120, effectiveShellCeilingC: 105, submergedShaftCount: 2, points: [], ambient: dummyAmbient,
   }
   const p2 = {
     ...p1, probeId: 'p2', probeName: 'P2',
@@ -354,4 +355,133 @@ test('computePredictionWindow spans furthest active ETA and formats durations cl
   assert.equal(formatRemainingDuration(25_000), '<1m')
   assert.equal(formatRemainingDuration(42 * 60_000), '42m')
   assert.equal(formatRemainingDuration(135 * 60_000), '2h 15m')
+
+  // <1m summary omits '~' prefix (no "~<1m")
+  const underMin = formatPredictionSummary(
+    { ...p1, remainingMs: 30_000, etaMs: fitMs + 30_000 },
+    'F',
+    () => '5:20 PM',
+  )
+  assert.equal(underMin, '<1m (5:20 PM)')
+})
+
+test('warming_up grace period gates noisy early thermal lag until core starts rising', () => {
+  const startMs = Date.UTC(2026, 11, 4, 15, 0, 0)
+  const snaps: Snapshot[] = []
+  for (let sec = 0; sec <= 5 * 60; sec += 15) {
+    const tMs = startMs + sec * 1000
+    // Core barely moves (+0.4C) while outer shaft warms quickly during first 5 minutes
+    const core = 21.0 + (sec / 300) * 0.4
+    snaps.push({
+      source: 'ble',
+      device_id: 'ble-relay',
+      observed_at: new Date(tMs).toISOString(),
+      probes: [{ id: 'p1', name: 'Potato' }],
+      readings: [
+        makeReading('p1', 'food_core', null, Number(core.toFixed(2)), tMs),
+        makeReading('p1', 'ambient', null, 195.0, tMs),
+        makeReading('p1', 'internal_shaft', 2, 23 + (sec / 300) * 18, tMs),
+        makeReading('p1', 'internal_shaft', 3, 30 + (sec / 300) * 35, tMs),
+      ],
+    })
+  }
+  const pred = predictProbe(
+    snaps,
+    { id: 'p1', name: 'Potato', target_temp_c: 96, prediction_started_at: new Date(startMs).toISOString() },
+    startMs + 5 * 60_000,
+  )
+  assert.equal(pred.state, 'warming_up')
+  assert.match(formatPredictionSummary(pred, 'F'), /Warming up/)
+})
+
+test('predictAmbient switches cleanly to steady after initial probe warmup without low drag', () => {
+  const startMs = Date.UTC(2026, 11, 4, 15, 0, 0)
+  const samples: SamplePoint[] = []
+  // 0-3m: rapid probe-handle warm-up from 22C to 196C; 3-14m: steady 196C +/- 1.5C
+  for (let sec = 0; sec <= 14 * 60; sec += 15) {
+    const min = sec / 60
+    const temp = min < 3
+      ? 22 + (196 - 22) * (1 - Math.exp(-min / 0.8))
+      : 196 + 1.5 * Math.sin(min)
+    samples.push({ t: startMs + sec * 1000, v: temp })
+  }
+  const pred = predictAmbient(samples, startMs + 14 * 60_000)
+  assert.equal(pred.state, 'steady')
+  assert.ok(
+    pred.steadyStateC !== null && Math.abs(pred.steadyStateC - 196) < 2.5,
+    `expected steady ambient near 196C without warmup drag, got ${pred.steadyStateC}`,
+  )
+})
+
+test('detects resting after oven pull, probe removal cliff, and ignores brief door-open or reinsertion', () => {
+  const startMs = Date.UTC(2026, 11, 4, 15, 0, 0)
+  const startIso = new Date(startMs).toISOString()
+  const targetC = 96
+
+  // Build cook reaching 98C at t=20m, oven pull resting gently (98 -> 90C over 10m), then probe removal at t=31m
+  const snaps: Snapshot[] = []
+  for (let sec = 0; sec <= 34 * 60; sec += 20) {
+    const min = sec / 60
+    const tMs = startMs + sec * 1000
+    let core = 22 + Math.min(20, min) * 3.8 // hits 98C at min=20
+    let amb = 198
+    if (min > 20 && min <= 30) {
+      // Resting on counter: ambient drops to 45C, core cools gently (-0.8C/min)
+      amb = Math.max(45, 198 - (min - 20) * 40)
+      core = 98 - (min - 20) * 0.8
+    } else if (min > 30) {
+      // Probe physically pulled out of food: steep core cliff (-30C/min) toward 23C room air
+      amb = 23
+      core = Math.max(23, 90 - (min - 30) * 30)
+    }
+    snaps.push({
+      source: 'ble',
+      device_id: 'ble-relay',
+      observed_at: new Date(tMs).toISOString(),
+      probes: [{ id: 'p1', name: 'P1' }],
+      readings: [
+        makeReading('p1', 'food_core', null, Number(core.toFixed(2)), tMs),
+        makeReading('p1', 'ambient', null, Number(amb.toFixed(2)), tMs),
+      ],
+    })
+  }
+
+  // At t=26m (pulled from oven, resting at 93.2C < 96C target) -> resting (not unreachable!)
+  const restTime = startMs + 26 * 60_000
+  const resting = predictProbe(
+    snaps.filter((s) => Date.parse(s.observed_at) <= restTime),
+    { id: 'p1', name: 'P1', target_temp_c: targetC, prediction_started_at: startIso },
+    restTime,
+  )
+  assert.equal(resting.state, 'resting')
+  assert.equal(formatPredictionSummary(resting, 'F'), 'Target reached · Resting')
+
+  // At t=32m (pulled out of food) -> removed
+  const removedTime = startMs + 32 * 60_000
+  const removed = predictProbe(
+    snaps.filter((s) => Date.parse(s.observed_at) <= removedTime),
+    { id: 'p1', name: 'P1', target_temp_c: targetC, prediction_started_at: startIso },
+    removedTime,
+  )
+  assert.equal(removed.state, 'removed')
+  assert.equal(formatPredictionSummary(removed, 'F'), 'Probe removed')
+
+  // Brief removal followed by reinsertion warming back up (> +1C/min) should NOT stay stuck in removed
+  const reinsertedCore: SamplePoint[] = [
+    { t: startMs, v: 60 },
+    { t: startMs + 20_000, v: 75 },
+    { t: startMs + 40_000, v: 58 }, // cliff
+    { t: startMs + 60_000, v: 62 },
+    { t: startMs + 80_000, v: 65 },
+  ]
+  assert.equal(detectProbeRemoved(reinsertedCore, [{ t: startMs + 80_000, v: 180 }]), false)
+})
+
+test('computePredictionHistorySeconds scales fetch window cleanly with cook elapsed time', () => {
+  const now = Date.UTC(2026, 11, 4, 16, 0, 0)
+  assert.equal(computePredictionHistorySeconds([], now), 600)
+  assert.equal(computePredictionHistorySeconds([{ prediction_started_at: new Date(now - 3 * 60_000).toISOString() }], now), 600)
+  assert.equal(computePredictionHistorySeconds([{ prediction_started_at: new Date(now - 12 * 60_000).toISOString() }], now), 1200)
+  assert.equal(computePredictionHistorySeconds([{ prediction_started_at: new Date(now - 40 * 60_000).toISOString() }], now), 3600)
+  assert.equal(computePredictionHistorySeconds([{ prediction_started_at: new Date(now - 5 * 3600_000).toISOString() }], now), 14400)
 })

@@ -102,7 +102,7 @@ export default function ProbePredictionControl({
 
   const readoutClass = prediction?.state === 'estimated'
     ? 'prediction-eta prediction-eta-active'
-    : prediction?.state === 'reached'
+    : prediction?.state === 'reached' || prediction?.state === 'resting'
       ? 'prediction-eta prediction-eta-reached'
       : prediction?.state === 'unreachable' || prediction?.state === 'stalled'
         ? 'prediction-eta prediction-eta-warn'
