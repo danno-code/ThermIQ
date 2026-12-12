@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { FOOD_PROFILES, getFoodProfile } from './foodProfiles.ts'
 import {
-  buildAmbientProjectionPoints, computePredictionHistorySeconds, computePredictionWindow,
-  detectProbeRemoved, formatPredictionSummary, formatRemainingDuration,
-  predictAmbient, predictProbe, type SamplePoint,
+  buildAmbientProjectionPoints, celsiusToDisplay, computePredictionHistorySeconds,
+  computePredictionWindow, detectProbeRemoved, formatPredictionSummary,
+  formatRemainingDuration, predictAmbient, predictProbe, type SamplePoint,
 } from './prediction.ts'
 import type { Reading, Snapshot } from './telemetry.ts'
 
@@ -339,8 +340,9 @@ test('computePredictionWindow spans furthest active ETA and formats durations cl
   const startMs = fitMs - 20 * 60_000
   const dummyAmbient = predictAmbient([], fitMs)
   const p1 = {
-    probeId: 'p1', probeName: 'P1', state: 'estimated' as const, model: 'two_node' as const,
-    targetTempC: 74, startedAtMs: startMs, currentCoreC: 60,
+    probeId: 'p1', probeName: 'P1', foodType: 'general' as const, foodLabel: 'General (Auto)',
+    state: 'estimated' as const, model: 'two_node' as const,
+    targetTempC: 74, targetAmbientC: null, startedAtMs: startMs, currentCoreC: 60,
     etaMs: fitMs + 20 * 60_000, remainingMs: 20 * 60_000, elapsedMs: 20 * 60_000,
     steadyAmbientC: 120, effectiveShellCeilingC: 105, submergedShaftCount: 2, points: [], ambient: dummyAmbient,
   }
@@ -484,4 +486,133 @@ test('computePredictionHistorySeconds scales fetch window cleanly with cook elap
   assert.equal(computePredictionHistorySeconds([{ prediction_started_at: new Date(now - 12 * 60_000).toISOString() }], now), 1200)
   assert.equal(computePredictionHistorySeconds([{ prediction_started_at: new Date(now - 40 * 60_000).toISOString() }], now), 3600)
   assert.equal(computePredictionHistorySeconds([{ prediction_started_at: new Date(now - 5 * 3600_000).toISOString() }], now), 14400)
+})
+
+test('food profiles expose calibrated defaults and salmon locks on early during a fast fillet cook', () => {
+  assert.deepEqual(FOOD_PROFILES.map((p) => p.id), ['general', 'russet_potato', 'salmon'])
+  assert.equal(getFoodProfile(null).id, 'general')
+  assert.equal(getFoodProfile('unknown_food').id, 'general')
+  assert.equal(celsiusToDisplay(getFoodProfile('russet_potato').defaultTargetC!, 'F'), 205)
+  assert.equal(celsiusToDisplay(getFoodProfile('salmon').defaultTargetC!, 'F'), 125)
+
+  // Simulate a fast ~14-minute salmon fillet cook (core 8°C -> 51.67°C / 125°F in a 204°C / 400°F oven)
+  // where only Shaft 1 & 2 are inside the thin fillet while Shaft 3 & 4 sit near glaze/air,
+  // and the metal probe handle takes 3.5 minutes to warm from 24°C up to ~195°C!
+  const startMs = Date.UTC(2026, 11, 13, 1, 0, 0)
+  const targetC = 51.67
+  const cookerTargetC = 204.44
+  const snaps: Snapshot[] = []
+  let tc = 8
+  let ts = 10
+  let crossMs: number | null = null
+  const stepSec = 5
+  const dtMin = stepSec / 60
+  for (let sec = 0; sec <= 22 * 60; sec += stepSec) {
+    const min = sec / 60
+    const tMs = startMs + sec * 1000
+    // Probe ambient handle warms up exponentially from 24°C toward 195°C local rack temp (tau = 1.4m)
+    const measuredAmb = 195 - (195 - 24) * Math.exp(-min / 1.4)
+    if (crossMs === null && tc >= targetC) crossMs = tMs
+
+    const s0 = tc + 0.5 * (ts - tc)
+    const s1 = ts
+    // Shaft 3 & 4 partially exposed on a thin 25mm fillet (>65% toward ambient)
+    const s2 = tc + 0.72 * Math.max(10, measuredAmb - tc)
+    const s3 = Math.max(ts + 5, measuredAmb - 6)
+
+    snaps.push({
+      source: 'ble',
+      device_id: 'ble-relay',
+      observed_at: new Date(tMs).toISOString(),
+      probes: [{ id: 'p1', name: 'Salmon' }],
+      readings: [
+        makeReading('p1', 'food_core', null, Number(tc.toFixed(2)), tMs),
+        makeReading('p1', 'ambient', null, Number(measuredAmb.toFixed(2)), tMs),
+        makeReading('p1', 'internal_shaft', 0, Number(s0.toFixed(2)), tMs),
+        makeReading('p1', 'internal_shaft', 1, Number(s1.toFixed(2)), tMs),
+        makeReading('p1', 'internal_shaft', 2, Number(s2.toFixed(2)), tMs),
+        makeReading('p1', 'internal_shaft', 3, Number(s3.toFixed(2)), tMs),
+      ],
+    })
+
+    const teff = 96
+    const k1c = 0.16 * (ts - tc)
+    const k1s = 0.085 * (teff - ts)
+    tc += dtMin * 0.16 * ((ts + 0.5 * dtMin * k1s) - (tc + 0.5 * dtMin * k1c))
+    ts += dtMin * 0.085 * (teff - (ts + 0.5 * dtMin * k1s))
+  }
+
+  assert.ok(crossMs !== null, 'simulated salmon cook should reach 125°F')
+
+  // Check at t = 3 minutes (less than 25% into the fast cook, while probe handle is still ramping!):
+  const earlyFitMs = startMs + 3 * 60_000
+  const observed = snaps.filter((s) => Date.parse(s.observed_at) <= earlyFitMs)
+  const salmonPred = predictProbe(
+    observed,
+    {
+      id: 'p1',
+      name: 'Salmon',
+      food_type: 'salmon',
+      target_temp_c: targetC,
+      target_ambient_c: cookerTargetC,
+      prediction_started_at: new Date(startMs).toISOString(),
+    },
+    earlyFitMs,
+  )
+
+  assert.equal(salmonPred.state, 'estimated')
+  assert.equal(salmonPred.foodType, 'salmon')
+  assert.equal(salmonPred.submergedShaftCount, 2, 'should exclude partially exposed Shaft 3 & 4 on thin fillet')
+  const trueRemMin = (crossMs - earlyFitMs) / 60_000
+  const predRemMin = (salmonPred.remainingMs ?? 0) / 60_000
+  assert.ok(
+    Math.abs(predRemMin - trueRemMin) <= 3.0,
+    `salmon ETA at t=3m (${predRemMin.toFixed(1)}m) should be within 3m of true (${trueRemMin.toFixed(1)}m)`,
+  )
+})
+
+test('per-probe targetAmbientC anchors early warmup and hands off smoothly to stabilized probe ambient', () => {
+  const startMs = Date.UTC(2026, 11, 13, 1, 0, 0)
+  const cookerTargetC = 204.44 // 400°F dial, while local probe rack stabilizes at 190°C (374°F)
+  const samples: SamplePoint[] = []
+  for (let sec = 0; sec <= 15 * 60; sec += 15) {
+    const min = sec / 60
+    const temp = min < 3.5
+      ? 24 + (190 - 24) * (1 - Math.exp(-min / 1.0))
+      : 190 + 0.8 * Math.sin(min)
+    samples.push({ t: startMs + sec * 1000, v: temp })
+  }
+
+  // 1. At t = 2 min (handle only at ~168°C and still climbing fast): anchored near 204.4°C cooker target!
+  const early = predictAmbient(
+    samples.filter((s) => s.t <= startMs + 2 * 60_000),
+    startMs + 2 * 60_000,
+    30 * 60_000,
+    { targetAmbientC: cookerTargetC, startedAtMs: startMs },
+  )
+  assert.equal(early.state, 'ramping')
+  assert.ok(
+    early.steadyStateC !== null && Math.abs(early.steadyStateC - cookerTargetC) < 8,
+    `early warmup should anchor near 204.4°C cooker target, got ${early.steadyStateC}`,
+  )
+
+  // 2. At t = 15 min (~11 min of steady ~190°C readings): probe's real local ambient takes over!
+  const stabilized = predictAmbient(
+    samples,
+    startMs + 15 * 60_000,
+    30 * 60_000,
+    { targetAmbientC: cookerTargetC, startedAtMs: startMs },
+  )
+  assert.equal(stabilized.state, 'steady')
+  assert.ok(
+    stabilized.steadyStateC !== null && Math.abs(stabilized.steadyStateC - 190) < 2.0,
+    `stabilized ambient should hand off to ~190°C measured sensor, got ${stabilized.steadyStateC}`,
+  )
+
+  // 3. When ambient sensor is missing/stale, targetAmbientC provides fallback so projection still works
+  const fallback = predictAmbient([], startMs + 2 * 60_000, 30 * 60_000, {
+    targetAmbientC: cookerTargetC,
+    startedAtMs: startMs,
+  })
+  assert.equal(fallback.steadyStateC, cookerTargetC)
 })

@@ -68,10 +68,22 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
         ) as client:
             snapshot = (await client.get("/api/v1/telemetry")).json()
             self.assertEqual(snapshot["probes"], [
-                {"id": "aa:bb:cc:dd:ee:01", "name": "Probe 1", "target_temp_c": None, "prediction_started_at": None},
-                {"id": "aa:bb:cc:dd:ee:02", "name": "Probe 2", "target_temp_c": None, "prediction_started_at": None},
-                {"id": "aa:bb:cc:dd:ee:03", "name": "Probe 3", "target_temp_c": None, "prediction_started_at": None},
-                {"id": "00:11:22:33:44:55", "name": "00:11:22:33:44:55", "target_temp_c": None, "prediction_started_at": None},
+                {
+                    "id": "aa:bb:cc:dd:ee:01", "name": "Probe 1",
+                    "food_type": None, "target_temp_c": None, "target_ambient_c": None, "prediction_started_at": None,
+                },
+                {
+                    "id": "aa:bb:cc:dd:ee:02", "name": "Probe 2",
+                    "food_type": None, "target_temp_c": None, "target_ambient_c": None, "prediction_started_at": None,
+                },
+                {
+                    "id": "aa:bb:cc:dd:ee:03", "name": "Probe 3",
+                    "food_type": None, "target_temp_c": None, "target_ambient_c": None, "prediction_started_at": None,
+                },
+                {
+                    "id": "00:11:22:33:44:55", "name": "00:11:22:33:44:55",
+                    "food_type": None, "target_temp_c": None, "target_ambient_c": None, "prediction_started_at": None,
+                },
             ])
             # Stable reading probe_id values remain untouched.
             self.assertEqual(
@@ -100,24 +112,33 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
                     "simulated": False, "values": {"food_temperature": 50.0, "ambient_temperature": 120.0},
                 })).status_code, 200)
 
-            # Reject out-of-range targets.
+            # Reject out-of-range targets and malformed food_type slugs.
             bad = await client.put("/api/v1/probes/aa:bb:cc:dd:ee:02/prediction", json={"target_temp_c": 1500.0})
             self.assertEqual(bad.status_code, 422)
+            bad_food = await client.put("/api/v1/probes/aa:bb:cc:dd:ee:02/prediction", json={"food_type": "DROP TABLE"})
+            self.assertEqual(bad_food.status_code, 422)
 
-            # Set target on probe 2 only: must not disturb default ordering.
-            updated = await client.put("/api/v1/probes/aa:bb:cc:dd:ee:02/prediction", json={"target_temp_c": 95.0})
+            # Set food_type, target, and per-probe cooker ambient on probe 2 without disturbing order.
+            updated = await client.put(
+                "/api/v1/probes/aa:bb:cc:dd:ee:02/prediction",
+                json={"food_type": "salmon", "target_temp_c": 51.67, "target_ambient_c": 204.44},
+            )
             self.assertEqual(updated.status_code, 200)
             self.assertEqual(updated.json(), {
                 "probe_id": "aa:bb:cc:dd:ee:02",
-                "target_temp_c": 95.0,
+                "food_type": "salmon",
+                "target_temp_c": 51.67,
+                "target_ambient_c": 204.44,
                 "started_at": None,
             })
 
-            # Mark probe 2 as placed on heat; target_temp_c must be preserved.
+            # Mark probe 2 as placed on heat; food_type, target_temp_c, and target_ambient_c stay intact.
             started = await client.put("/api/v1/probes/aa:bb:cc:dd:ee:02/prediction", json={"start_now": True})
             self.assertEqual(started.status_code, 200)
             started_body = started.json()
-            self.assertEqual(started_body["target_temp_c"], 95.0)
+            self.assertEqual(started_body["food_type"], "salmon")
+            self.assertEqual(started_body["target_temp_c"], 51.67)
+            self.assertEqual(started_body["target_ambient_c"], 204.44)
             self.assertIsNotNone(started_body["started_at"])
 
             # Bulk start both probes atomically with an explicit UTC timestamp.
@@ -128,10 +149,10 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
             })
             self.assertEqual(bulk.status_code, 200)
 
-            # Renaming probes must preserve saved targets and start timestamps.
+            # Renaming probes must preserve saved food_type, targets, cooker ambient, and start timestamps.
             renamed = await client.put("/api/v1/probes", json=[
-                {"probe_id": "aa:bb:cc:dd:ee:01", "name": "Point"},
-                {"probe_id": "aa:bb:cc:dd:ee:02", "name": "Flat"},
+                {"probe_id": "aa:bb:cc:dd:ee:01", "name": "Potato"},
+                {"probe_id": "aa:bb:cc:dd:ee:02", "name": "Salmon Fillet"},
             ])
             self.assertEqual(renamed.status_code, 200)
 
@@ -143,21 +164,34 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
             self.assertEqual([probe["id"] for probe in snapshot["probes"]], [
                 "aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02",
             ])
-            self.assertEqual(snapshot["probes"][0]["name"], "Point")
+            self.assertEqual(snapshot["probes"][0]["name"], "Potato")
+            self.assertIsNone(snapshot["probes"][0]["food_type"])
             self.assertIsNone(snapshot["probes"][0]["target_temp_c"])
+            self.assertIsNone(snapshot["probes"][0]["target_ambient_c"])
             self.assertEqual(snapshot["probes"][0]["prediction_started_at"], "2026-12-04T15:00:00Z")
-            self.assertEqual(snapshot["probes"][1]["name"], "Flat")
-            self.assertEqual(snapshot["probes"][1]["target_temp_c"], 95.0)
+            self.assertEqual(snapshot["probes"][1]["name"], "Salmon Fillet")
+            self.assertEqual(snapshot["probes"][1]["food_type"], "salmon")
+            self.assertEqual(snapshot["probes"][1]["target_temp_c"], 51.67)
+            self.assertEqual(snapshot["probes"][1]["target_ambient_c"], 204.44)
             self.assertEqual(snapshot["probes"][1]["prediction_started_at"], "2026-12-04T15:00:00Z")
 
-            # Clear target back to N/A and clear started_at.
+            # Reset everything back to defaults (general, N/A, Auto, cleared start) -> row cleaned up.
             cleared = await client.put(
                 "/api/v1/probes/aa:bb:cc:dd:ee:02/prediction",
-                json={"target_temp_c": None, "started_at": None},
+                json={
+                    "food_type": "general",
+                    "target_temp_c": None,
+                    "target_ambient_c": None,
+                    "started_at": None,
+                },
             )
             self.assertEqual(cleared.status_code, 200)
             self.assertEqual(cleared.json(), {
-                "probe_id": "aa:bb:cc:dd:ee:02", "target_temp_c": None, "started_at": None,
+                "probe_id": "aa:bb:cc:dd:ee:02",
+                "food_type": None,
+                "target_temp_c": None,
+                "target_ambient_c": None,
+                "started_at": None,
             })
             predictions = (await client.get("/api/v1/probes/predictions")).json()
             self.assertNotIn("aa:bb:cc:dd:ee:02", predictions)

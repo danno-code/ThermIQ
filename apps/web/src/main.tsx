@@ -4,7 +4,7 @@ import { batteryStatus, formatTemperature, type Reading, type Snapshot, type Uni
 import { recordSnapshot } from './history.ts'
 import type { ProbePrediction } from './prediction.ts'
 import BluetoothScan from './BluetoothScan.tsx'
-import ProbePredictionControl from './ProbePredictionControl.tsx'
+import ProbePredictionControl, { type ProbePredictionPayload } from './ProbePredictionControl.tsx'
 import ProbeSettings from './ProbeSettings.tsx'
 import PublicCook from './PublicCook.tsx'
 import CookSessions from './CookSessions.tsx'
@@ -49,13 +49,25 @@ function App() {
   }, [])
 
   function applyProbePredictionState(
-    updates: { probe_id: string; target_temp_c: number | null; started_at: string | null }[],
+    updates: {
+      probe_id: string
+      food_type?: string | null
+      target_temp_c: number | null
+      target_ambient_c?: number | null
+      started_at: string | null
+    }[],
   ) {
     const byId = new Map(updates.map((item) => [item.probe_id, item]))
     const patchProbes = (list: Snapshot['probes']) => list.map((probe) => {
       const updated = byId.get(probe.id)
       return updated
-        ? { ...probe, target_temp_c: updated.target_temp_c, prediction_started_at: updated.started_at }
+        ? {
+          ...probe,
+          food_type: updated.food_type ?? null,
+          target_temp_c: updated.target_temp_c,
+          target_ambient_c: updated.target_ambient_c ?? null,
+          prediction_started_at: updated.started_at,
+        }
         : probe
     })
     setState((current) => (
@@ -72,7 +84,7 @@ function App() {
 
   async function updateProbePrediction(
     probeId: string,
-    payload: { target_temp_c?: number | null; started_at?: string | null; start_now?: boolean },
+    payload: ProbePredictionPayload,
   ) {
     const response = await fetch(`/api/v1/probes/${encodeURIComponent(probeId)}/prediction`, {
       method: 'PUT',

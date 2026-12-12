@@ -1,3 +1,7 @@
+import {
+  getFoodProfile, wetSurfaceCeilingForProfile,
+  type FoodProfile, type FoodTypeId,
+} from './foodProfiles.ts'
 import { BLE_STALE_GAP_MS } from './history.ts'
 import type { Reading, Snapshot, Unit } from './telemetry.ts'
 
@@ -12,9 +16,8 @@ const START_TOLERANCE_MS = 2 * 1000
 const UNREACHABLE_MARGIN_C = 0.5
 const MIN_CURVE_POINTS = 24
 const MAX_CURVE_POINTS = 96
-const WARMUP_MAX_MS = 10 * 60 * 1000
-const WARMUP_MIN_CORE_RISE_C = 1.5
 const REMOVAL_CLIFF_C_PER_MIN = -10
+const AMBIENT_HANDOFF_TAU_MS = 2.5 * 60 * 1000
 const HISTORY_FETCH_BUCKETS_SEC = [600, 1200, 1800, 3600, 7200, 14400] as const
 
 export type SamplePoint = { t: number; v: number }
@@ -23,6 +26,7 @@ export type AmbientPrediction = {
   state: 'steady' | 'ramping' | 'unavailable'
   currentC: number | null
   steadyStateC: number | null
+  targetAmbientC: number | null
   tauMs: number
   points: [number, number][]
   evaluate: (dtMs: number) => number | null
@@ -47,9 +51,12 @@ export type ProbePredictionModel = 'two_node' | 'one_node' | 'linear' | 'none'
 export type ProbePrediction = {
   probeId: string
   probeName: string
+  foodType: FoodTypeId
+  foodLabel: string
   state: ProbePredictionStatus
   model: ProbePredictionModel
   targetTempC: number | null
+  targetAmbientC: number | null
   startedAtMs: number | null
   currentCoreC: number | null
   etaMs: number | null
@@ -203,14 +210,6 @@ function sampleCurveTimestamps(startMs: number, horizonMs: number): number[] {
 }
 
 /**
- * Physical wet-food boundary ceiling: below 102°C equals ambient; above 102°C water evaporation
- * pins submerged food layers near ~102–115°C with mild superheating in hotter dry ovens.
- */
-function wetSurfaceCeilingC(ambientC: number): number {
-  return Math.min(ambientC, 102 + 0.1 * Math.max(0, ambientC - 102))
-}
-
-/**
  * Choose a clean history fetch duration sized to actual cook elapsed time so early-cook
  * queries receive high-resolution (2s–4s) buckets instead of coarse 4-hour 32s buckets.
  */
@@ -249,10 +248,8 @@ export function detectProbeRemoved(
       peakIdx = i
     }
   }
-  // Only consider removal after food was meaningfully heated (>= 45°C / 113°F) and cooled from peak.
   if (peak < 45 || peak - latest.v < 6) return false
 
-  // If probe is actively warming back up (e.g. briefly pulled and reinserted), don't flag removed.
   const recentTail = coreSamples.filter((s) => s.t >= latest.t - 90_000)
   if (recentTail.length >= 3 && theilSenSlopePerMin(recentTail) > 1.0) {
     return false
@@ -278,55 +275,102 @@ export function detectProbeRemoved(
   return false
 }
 
+function measureContiguousSteadyMs(series: SamplePoint[], steadyCenterC: number, toleranceC = 8): number {
+  if (series.length < 2) return 0
+  const latestTs = series[series.length - 1].t
+  let earliestSteadyTs = latestTs
+  for (let i = series.length - 1; i >= 0; i--) {
+    if (Math.abs(series[i].v - steadyCenterC) > toleranceC) break
+    earliestSteadyTs = series[i].t
+  }
+  return Math.max(0, latestTs - earliestSteadyTs)
+}
+
 /**
  * Estimate steady-state ambient temperature and project ambient relaxation T_amb(t).
- * Uses a 5-minute trend check with net-change guard so initial probe-handle warm-up and
- * normal thermostat cycles don't cause false ramping or low-biased steady averages.
+ * When an optional per-probe targetAmbientC ("Cooker temp") is provided:
+ * - Anchors early warm-up / ramping projections to targetAmbientC so the 3–5 min metal probe-handle
+ *   warm-up doesn't blind fast cooks (like Salmon).
+ * - Smoothly hands off exponentially to the probe's actual measured steady ambient once stabilized,
+ *   preserving true local rack hot/cold spots and steam boundary-layer offsets.
  */
 export function predictAmbient(
   ambientSamples: SamplePoint[],
   fitTimeMs: number,
   horizonMs = 30 * 60 * 1000,
+  options: { targetAmbientC?: number | null; startedAtMs?: number | null } = {},
 ): AmbientPrediction {
-  const unavailable: AmbientPrediction = {
-    state: 'unavailable',
-    currentC: null,
-    steadyStateC: null,
-    tauMs: 5 * 60_000,
-    points: [],
-    evaluate: () => null,
+  const validTargetAmb = options.targetAmbientC != null && Number.isFinite(options.targetAmbientC)
+    ? options.targetAmbientC
+    : null
+
+  const fallbackFromTarget = (): AmbientPrediction => {
+    if (validTargetAmb === null) {
+      return {
+        state: 'unavailable',
+        currentC: null,
+        steadyStateC: null,
+        targetAmbientC: null,
+        tauMs: 5 * 60_000,
+        points: [],
+        evaluate: () => null,
+      }
+    }
+    const points: [number, number][] = sampleCurveTimestamps(fitTimeMs, horizonMs).map((t) => [
+      t,
+      Number(validTargetAmb.toFixed(2)),
+    ])
+    return {
+      state: 'ramping',
+      currentC: null,
+      steadyStateC: validTargetAmb,
+      targetAmbientC: validTargetAmb,
+      tauMs: 3 * 60_000,
+      points,
+      evaluate: () => validTargetAmb,
+    }
   }
-  if (ambientSamples.length === 0) return unavailable
+
+  if (ambientSamples.length === 0) return fallbackFromTarget()
 
   const recentCutoff = fitTimeMs - AMBIENT_WINDOW_MS
   const recent = ambientSamples.filter((s) => s.t >= recentCutoff && s.t <= fitTimeMs + 5_000)
   const series = recent.length > 0 ? recent : [ambientSamples[ambientSamples.length - 1]]
   const latest = series[series.length - 1]
   if (fitTimeMs - latest.t > Math.max(PREDICTION_STALE_LIMIT_MS, 2 * BLE_STALE_GAP_MS)) {
-    return unavailable
+    return fallbackFromTarget()
   }
 
   const currentC = latest.v
   const spanMs = series[series.length - 1].t - series[0].t
+  const elapsedMs = options.startedAtMs != null && Number.isFinite(options.startedAtMs)
+    ? Math.max(0, fitTimeMs - options.startedAtMs)
+    : spanMs
 
+  // Very early (<45s or <4 points): use targetAmbientC if provided, otherwise hold currentC.
   if (series.length < 4 || spanMs < 45_000) {
-    const evaluate = () => currentC
+    const steadyStateC = validTargetAmb ?? currentC
+    const tauMs = validTargetAmb !== null ? 3 * 60_000 : 5 * 60_000
+    const state: 'steady' | 'ramping' = validTargetAmb !== null && Math.abs(validTargetAmb - currentC) > 3
+      ? 'ramping'
+      : 'steady'
+    const evaluate = (dtMs: number) => steadyStateC + (currentC - steadyStateC) * Math.exp(-Math.max(0, dtMs) / tauMs)
     const points: [number, number][] = sampleCurveTimestamps(fitTimeMs, horizonMs).map((t) => [
       t,
-      Number(currentC.toFixed(2)),
+      Number(evaluate(t - fitTimeMs).toFixed(2)),
     ])
     return {
-      state: 'steady',
+      state,
       currentC,
-      steadyStateC: currentC,
-      tauMs: 5 * 60_000,
+      steadyStateC,
+      targetAmbientC: validTargetAmb,
+      tauMs,
       points,
       evaluate,
     }
   }
 
-  // Decide steady vs ramping over only the last 5 minutes (ignoring early probe-handle warm-up).
-  // Require strong monotonicity (|netDelta| / range >= 0.65) so thermostat cycles stay 'steady'.
+  // Sensor-only steady vs ramping classification over last 5 minutes with monotonicity check.
   const slopeWin = series.filter((s) => s.t >= latest.t - 5 * 60_000)
   const activeSlopeSlice = slopeWin.length >= 3 ? slopeWin : series
   const slope5m = theilSenSlopePerMin(activeSlopeSlice)
@@ -344,12 +388,11 @@ export function predictAmbient(
     && monotonicity >= 0.65
     && Math.sign(slope5m) === Math.sign(netDelta5m)
 
-  let state: 'steady' | 'ramping' = 'steady'
-  let steadyStateC = currentC
-  let tauMs = 5 * 60_000
+  let sensorState: 'steady' | 'ramping' = 'steady'
+  let sensorSteadyC = currentC
+  let sensorTauMs = 5 * 60_000
 
   if (!isRamping) {
-    // Average over the last 10 minutes (4-min half-life) so initial probe insertion warm-up never drags steady low.
     const steadyWin = series.filter((s) => s.t >= latest.t - 10 * 60_000)
     const halfLifeMs = 4 * 60_000
     let wSum = 0
@@ -359,11 +402,11 @@ export function predictAmbient(
       wSum += w
       vSum += w * pt.v
     }
-    steadyStateC = wSum > 0 ? vSum / wSum : currentC
-    tauMs = 5 * 60_000
-    state = 'steady'
+    sensorSteadyC = wSum > 0 ? vSum / wSum : currentC
+    sensorTauMs = 5 * 60_000
+    sensorState = 'steady'
   } else {
-    state = 'ramping'
+    sensorState = 'ramping'
     const fitSlice = series.filter((s) => s.t >= latest.t - 10 * 60_000)
     const t0 = fitSlice[0].t
     const n = fitSlice.length
@@ -415,12 +458,35 @@ export function predictAmbient(
     }
 
     if (bestTss !== null) {
-      steadyStateC = bestTss
-      tauMs = bestTauMin * 60_000
+      sensorSteadyC = bestTss
+      sensorTauMs = bestTauMin * 60_000
     } else {
-      // Conservative 3-min damped asymptote prevents ~500°F overshoot on initial probe insertion.
-      steadyStateC = clamp(currentC + slope5m * 3, 15, 290)
-      tauMs = 4 * 60_000
+      sensorSteadyC = clamp(currentC + slope5m * 3, 15, 290)
+      sensorTauMs = 4 * 60_000
+    }
+  }
+
+  let state = sensorState
+  let steadyStateC = sensorSteadyC
+  let tauMs = sensorTauMs
+
+  if (validTargetAmb !== null) {
+    // Check if probe is still pre-warmup (e.g., sitting near room temp during first 8m of cold-oven preheat).
+    const stillPreWarmup = elapsedMs < 8 * 60_000 && Math.abs(sensorSteadyC - validTargetAmb) > 45
+    if (sensorState === 'ramping' || stillPreWarmup) {
+      // Anchor strongly to user's cooker target while handle/chamber is ramping toward it.
+      const movingTowardTarget = Math.sign(validTargetAmb - currentC) === Math.sign(slope5m) || stillPreWarmup
+      const targetWeight = movingTowardTarget ? 0.88 : 0.35
+      steadyStateC = targetWeight * validTargetAmb + (1 - targetWeight) * sensorSteadyC
+      tauMs = stillPreWarmup ? 4 * 60_000 : Math.min(sensorTauMs, 3.5 * 60_000)
+      state = Math.abs(steadyStateC - currentC) > 3 ? 'ramping' : 'steady'
+    } else {
+      // Probe ambient has flattened out: hand off exponentially to the probe's own measured local ambient!
+      const steadyDurationMs = measureContiguousSteadyMs(series, sensorSteadyC)
+      const targetWeight = Math.exp(-steadyDurationMs / AMBIENT_HANDOFF_TAU_MS)
+      steadyStateC = targetWeight * validTargetAmb + (1 - targetWeight) * sensorSteadyC
+      tauMs = 5 * 60_000
+      state = 'steady'
     }
   }
 
@@ -438,6 +504,7 @@ export function predictAmbient(
     state,
     currentC,
     steadyStateC,
+    targetAmbientC: validTargetAmb,
     tauMs,
     points,
     evaluate,
@@ -456,6 +523,7 @@ function buildSubmergedShellSeries(
   coreGrid: (number | null)[],
   ambientGrid: (number | null)[],
   maxGapMs: number,
+  maxSubmergedRatio: number,
 ): { shellGrid: (number | null)[]; submergedIndices: number[] } {
   const shaftGrids: { index: number; values: (number | null)[] }[] = []
   for (let idx = 0; idx < 4; idx++) {
@@ -491,7 +559,7 @@ function buildSubmergedShellSeries(
     const medDelta = median(deltas)
     const medRatio = ratios.length >= 3 ? median(ratios) : 0.35
 
-    if (medRatio > 0.78) {
+    if (medRatio > maxSubmergedRatio) {
       exposedOuter = true
       break
     }
@@ -524,17 +592,12 @@ function buildSubmergedShellSeries(
 }
 
 type TwoNodeParams = {
-  teffC: number    // °C: effective wet-surface shell asymptote (<= ambientSS)
-  kShell: number   // min^-1: shell relaxation rate toward teffC
-  betaInt: number  // min^-1: outer shell -> core conduction rate
-  ambRefC: number  // °C: steady ambient reference at fit time
+  teffC: number
+  kShell: number
+  beta0: number
+  ambRefC: number
 }
 
-/**
- * Fit effective shell relaxation dTs/dt = kShell * (Teff - Ts) directly from Ts(t),
- * regularized toward the physical wet-food boiling ceiling while automatically expanding
- * if the submerged shell itself climbs higher (e.g., dry food or crust).
- */
 function fitTwoNodeParams(
   gridTimes: number[],
   coreSmooth: (number | null)[],
@@ -544,6 +607,7 @@ function fitTwoNodeParams(
   decayMs: number,
   initialMinCoreC: number,
   coreRiseC: number,
+  profile: FoodProfile,
 ): TwoNodeParams | null {
   const n = gridTimes.length
   if (n < 5) return null
@@ -554,7 +618,6 @@ function fitTwoNodeParams(
   const latestTs = validShell[validShell.length - 1]
   const shellRise = latestTs - validShell[0]
 
-  // Trim initial flat thermal-lag points when fitting betaInt once core has begun moving.
   let betaStartIdx = 1
   if (coreRiseC >= 1.0) {
     const activeIdx = coreSmooth.findIndex((v) => v !== null && v >= initialMinCoreC + 0.3)
@@ -563,16 +626,19 @@ function fitTwoNodeParams(
     }
   }
 
-  let betaNum = 0
-  let betaDen = 0
+  const phaseFn = profile.phaseFactor
+  let betaNum = profile.betaPrior ? profile.betaPrior.weight * profile.betaPrior.value : 0
+  let betaDen = profile.betaPrior ? profile.betaPrior.weight : 0
   let betaPairs = 0
+
   for (let i = betaStartIdx; i < n - 1; i++) {
     const cPrev = coreSmooth[i - 1]
     const cCurr = coreSmooth[i]
     const cNext = coreSmooth[i + 1]
     const sCurr = shellSmooth[i]
     if (cPrev === null || cCurr === null || cNext === null || sCurr === null) continue
-    const grad = sCurr - cCurr
+    const phase = phaseFn ? phaseFn(cCurr) : 1
+    const grad = (sCurr - cCurr) * phase
     if (grad <= 0.3) continue
     const dTc = (cNext - cPrev) / (2 * stepMin)
     const w = Math.exp(-(endTs - gridTimes[i]) / decayMs)
@@ -581,24 +647,27 @@ function fitTwoNodeParams(
     betaPairs++
   }
 
-  if (betaPairs < 3 || betaDen <= 1e-6) return null
+  if ((betaPairs < 3 && profile.betaPrior === null) || betaDen <= 1e-6) return null
   const rawBeta = betaNum / betaDen
   if (!Number.isFinite(rawBeta) || rawBeta <= 0.0003) return null
-  const betaInt = clamp(rawBeta, 0.0005, 0.25)
+  const beta0 = clamp(rawBeta, 0.0005, 0.3)
 
-  const wetPrior = Math.max(latestTs + 2, wetSurfaceCeilingC(ambientSS))
+  const wetPrior = Math.max(latestTs + 2, wetSurfaceCeilingForProfile(ambientSS, profile))
   const minTeff = Math.max(
     latestTs + 1.5,
     ambientSS > 115
-      ? Math.min(wetPrior - 8, 98)
-      : Math.min(ambientSS - 1, Math.max(latestTs + 2, 75)),
+      ? Math.min(wetPrior - 8, profile.wetCeilingBaseC - 4)
+      : Math.min(ambientSS - 1, Math.max(latestTs + 2, 70)),
   )
   const maxTeff = Math.max(
     minTeff + 0.5,
     Math.min(ambientSS, Math.max(wetPrior + 10, latestTs + 15)),
   )
   const priorTeff = clamp(wetPrior, minTeff, maxTeff)
-  const priorWeight = shellRise < 25 || latestTs < 75 ? 0.05 : 0.008
+  const hasCalibratedK = profile.kShellPrior !== null
+  const priorWeight = hasCalibratedK
+    ? (shellRise < 25 || latestTs < 75 ? 0.12 : 0.03)
+    : (shellRise < 25 || latestTs < 75 ? 0.05 : 0.008)
 
   let bestScore = Number.POSITIVE_INFINITY
   let bestTeff = priorTeff
@@ -608,8 +677,8 @@ function fitTwoNodeParams(
   const steps = 32
   for (let g = 0; g <= steps; g++) {
     const teff = minTeff + (maxTeff - minTeff) * (g / steps)
-    let num = 0
-    let den = 0
+    let num = profile.kShellPrior ? profile.kShellPrior.weight * profile.kShellPrior.value : 0
+    let den = profile.kShellPrior ? profile.kShellPrior.weight : 0
     let pairs = 0
     for (let i = 1; i < n - 1; i++) {
       const sPrev = shellSmooth[i - 1]
@@ -624,8 +693,8 @@ function fitTwoNodeParams(
       den += w * gap * gap
       pairs++
     }
-    if (pairs < 3 || den <= 1e-6) continue
-    const k = clamp(num / den, 0.0005, 0.25)
+    if ((pairs < 3 && !hasCalibratedK) || den <= 1e-6) continue
+    const k = clamp(num / den, 0.0005, 0.3)
 
     let residSum = 0
     let wTotal = 0
@@ -656,7 +725,7 @@ function fitTwoNodeParams(
   return {
     teffC: bestTeff,
     kShell: bestKShell,
-    betaInt,
+    beta0,
     ambRefC: ambientSS,
   }
 }
@@ -668,6 +737,7 @@ function fitOneNodeK(
   stepMin: number,
   decayMs: number,
   targetTempC: number,
+  profile: FoodProfile,
 ): number | null {
   const n = gridTimes.length
   if (n < 5) return null
@@ -682,7 +752,7 @@ function fitOneNodeK(
     const cNext = coreSmooth[i + 1]
     const aCurr = ambientSmooth[i]
     if (cPrev === null || cCurr === null || cNext === null || aCurr === null) continue
-    const effAmb = Math.min(aCurr, Math.max(targetTempC + 2, wetSurfaceCeilingC(aCurr)))
+    const effAmb = Math.min(aCurr, Math.max(targetTempC + 2, wetSurfaceCeilingForProfile(aCurr, profile)))
     const gap = effAmb - cCurr
     if (gap <= 1.0) continue
     const dTc = (cNext - cPrev) / (2 * stepMin)
@@ -694,7 +764,7 @@ function fitOneNodeK(
   if (pairs < 3 || den <= 1e-6) return null
   const k = num / den
   if (!Number.isFinite(k) || k <= 0.0002) return null
-  return clamp(k, 0.0003, 0.2)
+  return clamp(k, 0.0003, 0.25)
 }
 
 function integrateTwoNode(
@@ -704,8 +774,9 @@ function integrateTwoNode(
   targetTempC: number,
   params: TwoNodeParams,
   ambient: AmbientPrediction,
+  profile: FoodProfile,
 ): { etaMs: number | null; remainingMs: number | null; points: [number, number][] } {
-  const dtMin = 0.5
+  const dtMin = profile.id === 'salmon' ? 0.25 : 0.5
   const maxSteps = Math.ceil(PREDICTION_MAX_HORIZON_MS / 60_000 / dtMin)
   const rawTrace: [number, number][] = [[fitTimeMs, core0]]
 
@@ -713,23 +784,26 @@ function integrateTwoNode(
   let ts = Math.max(shell0, core0)
   let etaMs: number | null = null
   let remainingMs: number | null = null
+  const phaseFn = profile.phaseFactor
 
   const teffAt = (min: number) => {
     const ambNow = ambient.evaluate(min * 60_000) ?? params.ambRefC
     const ambDelta = ambNow - params.ambRefC
-    return Math.min(ambNow, params.teffC + 0.12 * ambDelta)
+    return Math.min(ambNow, params.teffC + profile.wetCeilingSlope * ambDelta)
   }
 
   for (let step = 1; step <= maxSteps; step++) {
     const tMin = (step - 1) * dtMin
     const teff1 = teffAt(tMin)
-    const k1c = params.betaInt * (ts - tc)
+    const beta1 = params.beta0 * (phaseFn ? phaseFn(tc) : 1)
+    const k1c = beta1 * (ts - tc)
     const k1s = params.kShell * (teff1 - ts)
 
     const tcMid = tc + 0.5 * dtMin * k1c
     const tsMid = ts + 0.5 * dtMin * k1s
     const teffMid = teffAt(tMin + 0.5 * dtMin)
-    const k2c = params.betaInt * (tsMid - tcMid)
+    const betaMid = params.beta0 * (phaseFn ? phaseFn(tcMid) : 1)
+    const k2c = betaMid * (tsMid - tcMid)
     const k2s = params.kShell * (teffMid - tsMid)
 
     const nextTc = tc + dtMin * k2c
@@ -759,8 +833,9 @@ function integrateOneNode(
   targetTempC: number,
   k: number,
   ambient: AmbientPrediction,
+  profile: FoodProfile,
 ): { etaMs: number | null; remainingMs: number | null; points: [number, number][] } {
-  const dtMin = 0.5
+  const dtMin = profile.id === 'salmon' ? 0.25 : 0.5
   const maxSteps = Math.ceil(PREDICTION_MAX_HORIZON_MS / 60_000 / dtMin)
   const rawTrace: [number, number][] = [[fitTimeMs, core0]]
 
@@ -769,7 +844,7 @@ function integrateOneNode(
   let remainingMs: number | null = null
   const ambAt = (min: number) => {
     const rawAmb = ambient.evaluate(min * 60_000) ?? (ambient.steadyStateC ?? tc)
-    return Math.min(rawAmb, Math.max(targetTempC + 2, wetSurfaceCeilingC(rawAmb)))
+    return Math.min(rawAmb, Math.max(targetTempC + 2, wetSurfaceCeilingForProfile(rawAmb, profile)))
   }
 
   for (let step = 1; step <= maxSteps; step++) {
@@ -813,16 +888,27 @@ function downsampleTrace(trace: [number, number][], maxPoints = MAX_CURVE_POINTS
 
 /**
  * Predict food-core trajectory to targetTempC and steady-state ambient trajectory for a single probe.
- * Strictly ignores telemetry before startedAtMs so pre-cook room-temperature samples never pollute the fit.
+ * Uses the probe's FoodProfile priors and optional per-probe Cooker targetAmbientC with smooth sensor handoff.
  */
 export function predictProbe(
   snapshots: Snapshot[],
-  probe: { id: string; name: string; target_temp_c?: number | null; prediction_started_at?: string | null },
+  probe: {
+    id: string
+    name: string
+    food_type?: string | null
+    target_temp_c?: number | null
+    target_ambient_c?: number | null
+    prediction_started_at?: string | null
+  },
   fitTimeMs: number,
   ambientHorizonMs = 30 * 60 * 1000,
 ): ProbePrediction {
+  const profile = getFoodProfile(probe.food_type)
   const targetTempC = probe.target_temp_c != null && Number.isFinite(probe.target_temp_c)
     ? probe.target_temp_c
+    : null
+  const targetAmbientC = probe.target_ambient_c != null && Number.isFinite(probe.target_ambient_c)
+    ? probe.target_ambient_c
     : null
   const parsedStart = probe.prediction_started_at ? Date.parse(probe.prediction_started_at) : Number.NaN
   const startedAtMs = Number.isFinite(parsedStart) ? parsedStart : null
@@ -831,7 +917,10 @@ export function predictProbe(
     ? Math.max(startedAtMs - START_TOLERANCE_MS, fitTimeMs - AMBIENT_WINDOW_MS)
     : fitTimeMs - AMBIENT_WINDOW_MS
   const ambientSamples = extractChannelSeries(snapshots, probe.id, 'ambient', ambientMinTs)
-  const ambient = predictAmbient(ambientSamples, fitTimeMs, ambientHorizonMs)
+  const ambient = predictAmbient(ambientSamples, fitTimeMs, ambientHorizonMs, {
+    targetAmbientC,
+    startedAtMs,
+  })
 
   const latestCore = latestReadingStatus(snapshots, probe.id, 'food_core')
   const coreValidAndFresh = latestCore !== null
@@ -843,8 +932,11 @@ export function predictProbe(
   const base: Omit<ProbePrediction, 'state'> = {
     probeId: probe.id,
     probeName: probe.name,
+    foodType: profile.id,
+    foodLabel: profile.label,
     model: 'none',
     targetTempC,
+    targetAmbientC,
     startedAtMs,
     currentCoreC,
     etaMs: null,
@@ -876,7 +968,6 @@ export function predictProbe(
     return { ...base, state: 'reached', remainingMs: 0, etaMs: fitTimeMs }
   }
 
-  // If food already reached target earlier and is now resting/cooling gently in food after oven pull.
   let peakCoreC = currentCoreC
   for (const sample of allCoreSinceStart) {
     if (sample.v > peakCoreC) peakCoreC = sample.v
@@ -890,7 +981,7 @@ export function predictProbe(
   const coreSpanMs = coreSamples.length >= 2
     ? coreSamples[coreSamples.length - 1].t - coreSamples[0].t
     : 0
-  if (coreSamples.length < 6 || coreSpanMs < PREDICTION_MIN_SPAN_MS) {
+  if (coreSamples.length < 5 || coreSpanMs < profile.minSpanMs) {
     return { ...base, state: 'insufficient' }
   }
 
@@ -898,18 +989,18 @@ export function predictProbe(
     return { ...base, state: 'unreachable' }
   }
 
-  // Early thermal-lag grace period: wait until core rises noticeably above initial post-start floor.
   const initialSlice = allCoreSinceStart.slice(0, Math.min(8, allCoreSinceStart.length))
   const initialMinCoreC = Math.min(...initialSlice.map((s) => s.v))
   const coreRiseC = currentCoreC - initialMinCoreC
   const elapsedMs = Math.max(0, fitTimeMs - startedAtMs)
-  if (elapsedMs < WARMUP_MAX_MS && coreRiseC < WARMUP_MIN_CORE_RISE_C) {
+  if (elapsedMs < profile.warmupMaxMs && coreRiseC < profile.warmupMinCoreRiseC) {
     return { ...base, state: 'warming_up' }
   }
 
   const gridStart = coreSamples[0].t
   const gridEnd = coreSamples[coreSamples.length - 1].t
-  const stepMs = clamp(Math.round((gridEnd - gridStart) / 60), 10_000, 60_000)
+  const minStepMs = profile.id === 'salmon' ? 5_000 : 10_000
+  const stepMs = clamp(Math.round((gridEnd - gridStart) / 60), minStepMs, 60_000)
   const stepMin = stepMs / 60_000
   const maxGapMs = Math.max(BLE_STALE_GAP_MS * 2, stepMs * 4)
 
@@ -920,9 +1011,13 @@ export function predictProbe(
   gridTimes.push(gridEnd)
 
   const coreGrid = gridTimes.map((t) => interpolateAt(coreSamples, t, maxGapMs))
-  const ambientGrid = gridTimes.map((t) => interpolateAt(ambientSamples, t, maxGapMs))
+  // If ambient sensor is empty/stale but targetAmbientC is set, synthesize ambientGrid at targetAmbientC.
+  const ambientGrid = ambientSamples.length > 0
+    ? gridTimes.map((t) => interpolateAt(ambientSamples, t, maxGapMs) ?? ambient.steadyStateC)
+    : gridTimes.map(() => ambient.steadyStateC)
+
   const { shellGrid, submergedIndices } = buildSubmergedShellSeries(
-    snapshots, probe.id, fitMinTs, gridTimes, coreGrid, ambientGrid, maxGapMs,
+    snapshots, probe.id, fitMinTs, gridTimes, coreGrid, ambientGrid, maxGapMs, profile.maxSubmergedRatio,
   )
 
   const coreSmooth = smoothSeries(coreGrid)
@@ -932,9 +1027,9 @@ export function predictProbe(
   const recentCoreSlice = coreSamples.filter((s) => s.t >= gridEnd - Math.min(coreSpanMs, 12 * 60_000))
   const recentCoreSlope = theilSenSlopePerMin(recentCoreSlice.length >= 4 ? recentCoreSlice : coreSamples)
 
-  // Tighter 4m..8m recency decay so the model adapts quickly to boiling plateau / stall / wrap changes.
   const spanMs = Math.max(60_000, gridEnd - gridStart)
-  const decayMs = clamp(0.22 * spanMs, 4 * 60_000, 8 * 60_000)
+  const [minDecayMs, maxDecayMs] = profile.decayBoundsMs
+  const decayMs = clamp(0.22 * spanMs, minDecayMs, maxDecayMs)
 
   let latestShellC: number | null = null
   for (let i = shellSmooth.length - 1; i >= 0; i--) {
@@ -944,7 +1039,7 @@ export function predictProbe(
     }
   }
 
-  // Primary model: coupled 2-node thermal diffusion with wet-boundary shell asymptote.
+  // Primary model: coupled 2-node thermal diffusion with food-profile priors and wet-boundary ceiling.
   if (
     submergedIndices.length > 0
     && latestShellC !== null
@@ -956,10 +1051,10 @@ export function predictProbe(
     }
     const twoNode = fitTwoNodeParams(
       gridTimes, coreSmooth, shellSmooth, ambient.steadyStateC,
-      stepMin, decayMs, initialMinCoreC, coreRiseC,
+      stepMin, decayMs, initialMinCoreC, coreRiseC, profile,
     )
     if (twoNode !== null) {
-      const sim = integrateTwoNode(fitTimeMs, currentCoreC, latestShellC, targetTempC, twoNode, ambient)
+      const sim = integrateTwoNode(fitTimeMs, currentCoreC, latestShellC, targetTempC, twoNode, ambient, profile)
       if (sim.etaMs !== null && sim.remainingMs !== null) {
         return {
           ...base,
@@ -989,9 +1084,9 @@ export function predictProbe(
   }
 
   if (ambient.state !== 'unavailable') {
-    const k = fitOneNodeK(gridTimes, coreSmooth, ambientSmooth, stepMin, decayMs, targetTempC)
+    const k = fitOneNodeK(gridTimes, coreSmooth, ambientSmooth, stepMin, decayMs, targetTempC, profile)
     if (k !== null) {
-      const sim = integrateOneNode(fitTimeMs, currentCoreC, targetTempC, k, ambient)
+      const sim = integrateOneNode(fitTimeMs, currentCoreC, targetTempC, k, ambient, profile)
       if (sim.etaMs !== null && sim.remainingMs !== null) {
         return {
           ...base,
@@ -1013,7 +1108,7 @@ export function predictProbe(
     }
   }
 
-  // Fallback 2: Robust linear extrapolation when ambient sensor is absent/stale.
+  // Fallback 2: Robust linear extrapolation when ambient sensor & target ambient are absent.
   const remainingMin = (targetTempC - currentCoreC) / recentCoreSlope
   if (!Number.isFinite(remainingMin) || remainingMin <= 0) {
     return { ...base, state: 'stalled' }
@@ -1045,10 +1140,6 @@ export function predictProbe(
   }
 }
 
-/**
- * Re-shape the prediction chart window around the furthest active probe ETA
- * (25% past / 75% future, bounded by 10m..4h past and up to 12h future).
- */
 export function computePredictionWindow(
   predictions: ProbePrediction[],
   fitTimeMs: number,
@@ -1101,6 +1192,7 @@ export function formatPredictionSummary(
   unit: Unit,
   formatClock: (ms: number) => string = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
 ): string {
+  const minSpan = getFoodProfile(result.foodType).minSpanMs
   switch (result.state) {
     case 'disabled':
       return 'N/A'
@@ -1117,7 +1209,7 @@ export function formatPredictionSummary(
     case 'removed':
       return 'Probe removed'
     case 'insufficient': {
-      const remainingSec = Math.max(0, Math.ceil((PREDICTION_MIN_SPAN_MS - (result.elapsedMs ?? 0)) / 1000))
+      const remainingSec = Math.max(0, Math.ceil((minSpan - (result.elapsedMs ?? 0)) / 1000))
       return remainingSec > 0 ? `Gathering data (~${remainingSec}s)` : 'Gathering data…'
     }
     case 'unreachable': {

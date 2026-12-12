@@ -194,7 +194,9 @@ export default function TemperatureChart({
   }, [effectiveMode, history, needsPredictions, nowMs, serverHistory.snapshots, visibleHistory])
 
   const predictionConfigKey = useMemo(() => (
-    `${feedKey}|${probes.map((p) => `${p.id}:${p.name}:${p.target_temp_c ?? ''}:${p.prediction_started_at ?? ''}`).join(',')}`
+    `${feedKey}|${probes.map((p) => (
+      `${p.id}:${p.name}:${p.food_type ?? ''}:${p.target_temp_c ?? ''}:${p.target_ambient_c ?? ''}:${p.prediction_started_at ?? ''}`
+    )).join(',')}`
   ), [feedKey, probes])
 
   // Re-fit predictions every 30 seconds, or immediately on config / mode / backfill change.
@@ -582,14 +584,18 @@ export default function TemperatureChart({
         <ul className="prediction-summary" aria-label="Prediction readouts">
           {predictionFit.predictions.map((entry, index) => {
             const color = colors[index % colors.length]
+            const foodBadge = entry.foodType !== 'general' ? ` (${entry.foodLabel})` : ''
             if (channel === 'ambient') {
               const steadyText = entry.ambient.steadyStateC != null
                 ? `${celsiusToDisplay(entry.ambient.steadyStateC, unit)}°${unit} (${entry.ambient.state})`
                 : 'Unavailable'
+              const cookerTag = entry.targetAmbientC != null
+                ? ` · cooker ${celsiusToDisplay(entry.targetAmbientC, unit)}°${unit}`
+                : ''
               return (
                 <li key={entry.probeId}>
                   <span className="prediction-dot" style={{ background: color }} aria-hidden="true" />
-                  <strong>{entry.probeName}</strong>: steady ambient {steadyText}
+                  <strong>{entry.probeName}{foodBadge}</strong>: steady ambient {steadyText}{cookerTag}
                 </li>
               )
             }
@@ -602,7 +608,7 @@ export default function TemperatureChart({
             return (
               <li key={entry.probeId}>
                 <span className="prediction-dot" style={{ background: color }} aria-hidden="true" />
-                <strong>{entry.probeName}</strong>{targetText ? ` ${targetText}` : ''}:{' '}
+                <strong>{entry.probeName}{foodBadge}</strong>{targetText ? ` ${targetText}` : ''}:{' '}
                 <span>{formatPredictionSummary(entry, unit)}{modelTag}</span>
               </li>
             )

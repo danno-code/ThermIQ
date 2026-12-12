@@ -52,7 +52,9 @@ export default function ProbeSettings({ probes, onSaved }: {
         return {
           id: item.probe_id,
           name: item.name,
+          food_type: existing?.food_type ?? null,
           target_temp_c: existing?.target_temp_c ?? null,
+          target_ambient_c: existing?.target_ambient_c ?? null,
           prediction_started_at: existing?.prediction_started_at ?? null,
         }
       })
