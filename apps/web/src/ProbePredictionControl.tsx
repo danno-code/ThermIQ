@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { FOOD_PROFILES, getFoodProfile, type FoodTypeId } from './foodProfiles.ts'
+import { FOOD_CATEGORIES, FOOD_PROFILES, getFoodProfile, type FoodTypeId } from './foodProfiles.ts'
 import {
   celsiusToDisplay, displayToCelsius, formatPredictionSummary,
   type ProbePrediction,
@@ -190,9 +190,21 @@ export default function ProbePredictionControl({
             disabled={busy}
             onChange={(event) => void handleFoodChange(event.target.value as FoodTypeId)}
           >
-            {FOOD_PROFILES.map((item) => (
-              <option key={item.id} value={item.id}>{item.label}</option>
-            ))}
+            {FOOD_CATEGORIES.map((category) => {
+              const items = FOOD_PROFILES.filter((p) => p.category === category)
+              if (category === 'General') {
+                return items.map((item) => (
+                  <option key={item.id} value={item.id}>{item.label}</option>
+                ))
+              }
+              return (
+                <optgroup key={category} label={category}>
+                  {items.map((item) => (
+                    <option key={item.id} value={item.id}>{item.label}</option>
+                  ))}
+                </optgroup>
+              )
+            })}
           </select>
         )}
       </label>

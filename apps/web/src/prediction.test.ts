@@ -489,11 +489,42 @@ test('computePredictionHistorySeconds scales fetch window cleanly with cook elap
 })
 
 test('food profiles expose calibrated defaults and salmon locks on early during a fast fillet cook', () => {
-  assert.deepEqual(FOOD_PROFILES.map((p) => p.id), ['general', 'russet_potato', 'salmon'])
+  assert.deepEqual(FOOD_PROFILES.map((p) => p.id), [
+    'general',
+    'salmon',
+    'white_fish',
+    'chicken_breast',
+    'whole_poultry',
+    'steak',
+    'beef_roast',
+    'brisket',
+    'pork_chop_loin',
+    'pork_shoulder',
+    'sausage',
+    'russet_potato',
+  ])
+  for (const profile of FOOD_PROFILES) {
+    assert.match(profile.id, /^[a-z][a-z0-9_]{0,39}$/)
+    if (profile.phaseFactor) {
+      for (const tempC of [10, 45, 55, 68, 75, 85, 96]) {
+        const f = profile.phaseFactor(tempC)
+        assert.ok(f >= 0.65 && f <= 1.05, `${profile.id} phaseFactor(${tempC}) out of bounds: ${f}`)
+      }
+    }
+  }
   assert.equal(getFoodProfile(null).id, 'general')
   assert.equal(getFoodProfile('unknown_food').id, 'general')
   assert.equal(celsiusToDisplay(getFoodProfile('russet_potato').defaultTargetC!, 'F'), 205)
   assert.equal(celsiusToDisplay(getFoodProfile('salmon').defaultTargetC!, 'F'), 125)
+  assert.equal(celsiusToDisplay(getFoodProfile('white_fish').defaultTargetC!, 'F'), 135)
+  assert.equal(celsiusToDisplay(getFoodProfile('chicken_breast').defaultTargetC!, 'F'), 165)
+  assert.equal(celsiusToDisplay(getFoodProfile('whole_poultry').defaultTargetC!, 'F'), 165)
+  assert.equal(celsiusToDisplay(getFoodProfile('steak').defaultTargetC!, 'F'), 130)
+  assert.equal(celsiusToDisplay(getFoodProfile('beef_roast').defaultTargetC!, 'F'), 135)
+  assert.equal(celsiusToDisplay(getFoodProfile('brisket').defaultTargetC!, 'F'), 203)
+  assert.equal(celsiusToDisplay(getFoodProfile('pork_chop_loin').defaultTargetC!, 'F'), 145)
+  assert.equal(celsiusToDisplay(getFoodProfile('pork_shoulder').defaultTargetC!, 'F'), 203)
+  assert.equal(celsiusToDisplay(getFoodProfile('sausage').defaultTargetC!, 'F'), 160)
 
   // Simulate a fast ~14-minute salmon fillet cook (core 8°C -> 51.67°C / 125°F in a 204°C / 400°F oven)
   // where only Shaft 1 & 2 are inside the thin fillet while Shaft 3 & 4 sit near glaze/air,
@@ -615,4 +646,70 @@ test('per-probe targetAmbientC anchors early warmup and hands off smoothly to st
     startedAtMs: startMs,
   })
   assert.equal(fallback.steadyStateC, cookerTargetC)
+})
+
+test('chicken breast, steak, and brisket starter profiles project accurately across cook regimes', () => {
+  const startMs = Date.UTC(2026, 11, 13, 2, 0, 0)
+
+  for (const scenario of [
+    { id: 'steak', beta0: 0.135, kShell: 0.075, teff: 98, ambC: 190, durMin: 22, checkMin: 4 },
+    { id: 'chicken_breast', beta0: 0.115, kShell: 0.068, teff: 100, ambC: 190, durMin: 35, checkMin: 6 },
+    { id: 'brisket', beta0: 0.018, kShell: 0.014, teff: 100, ambC: 110, durMin: 420, checkMin: 60 },
+  ] as const) {
+    const profile = getFoodProfile(scenario.id)
+    const targetC = profile.defaultTargetC!
+    const snaps: Snapshot[] = []
+    let tc = 7
+    let ts = 9
+    let crossMs: number | null = null
+    const stepSec = scenario.durMin > 100 ? 30 : 10
+    const dtMin = stepSec / 60
+    for (let sec = 0; sec <= scenario.durMin * 60; sec += stepSec) {
+      const tMs = startMs + sec * 1000
+      if (crossMs === null && tc >= targetC) crossMs = tMs
+      snaps.push({
+        source: 'ble',
+        device_id: 'ble-relay',
+        observed_at: new Date(tMs).toISOString(),
+        probes: [{ id: 'p1', name: profile.label }],
+        readings: [
+          makeReading('p1', 'food_core', null, Number(tc.toFixed(2)), tMs),
+          makeReading('p1', 'ambient', null, scenario.ambC, tMs),
+          makeReading('p1', 'internal_shaft', 0, Number((tc + 0.4 * (ts - tc)).toFixed(2)), tMs),
+          makeReading('p1', 'internal_shaft', 1, Number(ts.toFixed(2)), tMs),
+        ],
+      })
+      const phase = profile.phaseFactor ? profile.phaseFactor(tc) : 1
+      const k1c = scenario.beta0 * phase * (ts - tc)
+      const k1s = scenario.kShell * (scenario.teff - ts)
+      const tcMid = tc + 0.5 * dtMin * k1c
+      const tsMid = ts + 0.5 * dtMin * k1s
+      const phaseMid = profile.phaseFactor ? profile.phaseFactor(tcMid) : 1
+      tc += dtMin * scenario.beta0 * phaseMid * (tsMid - tcMid)
+      ts += dtMin * scenario.kShell * (scenario.teff - tsMid)
+    }
+
+    assert.ok(crossMs !== null, `${scenario.id} should cross target ${targetC}C`)
+    const fitMs = startMs + scenario.checkMin * 60_000
+    const pred = predictProbe(
+      snaps.filter((s) => Date.parse(s.observed_at) <= fitMs),
+      {
+        id: 'p1',
+        name: profile.label,
+        food_type: scenario.id,
+        target_temp_c: targetC,
+        target_ambient_c: scenario.ambC,
+        prediction_started_at: new Date(startMs).toISOString(),
+      },
+      fitMs,
+    )
+    assert.equal(pred.state, 'estimated', `${scenario.id} should be estimated at t=${scenario.checkMin}m`)
+    const trueRem = (crossMs - fitMs) / 60_000
+    const predRem = (pred.remainingMs ?? 0) / 60_000
+    const relErr = Math.abs(predRem - trueRem) / trueRem
+    assert.ok(
+      relErr < 0.15,
+      `${scenario.id} ETA (${predRem.toFixed(1)}m) should be within 15% of true (${trueRem.toFixed(1)}m)`,
+    )
+  }
 })

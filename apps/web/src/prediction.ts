@@ -776,7 +776,7 @@ function integrateTwoNode(
   ambient: AmbientPrediction,
   profile: FoodProfile,
 ): { etaMs: number | null; remainingMs: number | null; points: [number, number][] } {
-  const dtMin = profile.id === 'salmon' ? 0.25 : 0.5
+  const dtMin = profile.minSpanMs <= 90_000 ? 0.25 : 0.5
   const maxSteps = Math.ceil(PREDICTION_MAX_HORIZON_MS / 60_000 / dtMin)
   const rawTrace: [number, number][] = [[fitTimeMs, core0]]
 
@@ -835,7 +835,7 @@ function integrateOneNode(
   ambient: AmbientPrediction,
   profile: FoodProfile,
 ): { etaMs: number | null; remainingMs: number | null; points: [number, number][] } {
-  const dtMin = profile.id === 'salmon' ? 0.25 : 0.5
+  const dtMin = profile.minSpanMs <= 90_000 ? 0.25 : 0.5
   const maxSteps = Math.ceil(PREDICTION_MAX_HORIZON_MS / 60_000 / dtMin)
   const rawTrace: [number, number][] = [[fitTimeMs, core0]]
 
@@ -999,7 +999,7 @@ export function predictProbe(
 
   const gridStart = coreSamples[0].t
   const gridEnd = coreSamples[coreSamples.length - 1].t
-  const minStepMs = profile.id === 'salmon' ? 5_000 : 10_000
+  const minStepMs = profile.minSpanMs <= 90_000 ? 5_000 : 10_000
   const stepMs = clamp(Math.round((gridEnd - gridStart) / 60), minStepMs, 60_000)
   const stepMin = stepMs / 60_000
   const maxGapMs = Math.max(BLE_STALE_GAP_MS * 2, stepMs * 4)
