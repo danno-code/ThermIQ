@@ -1,6 +1,6 @@
 import {
   getFoodProfile, wetSurfaceCeilingForProfile,
-  type FoodProfile, type FoodTypeId,
+  type FoodGeometryShape, type FoodProfile, type FoodTypeId,
 } from './foodProfiles.ts'
 import { BLE_STALE_GAP_MS } from './history.ts'
 import type { Reading, Snapshot, Unit } from './telemetry.ts'
@@ -48,6 +48,16 @@ export type ProbePredictionStatus =
 
 export type ProbePredictionModel = 'two_node' | 'one_node' | 'linear' | 'none'
 
+export type ThicknessConfidence = 'low' | 'medium' | 'high'
+
+export type ThicknessEstimate = {
+  /** Estimated shortest-axis thickness or minor diameter (mm). */
+  thicknessMm: number
+  confidence: ThicknessConfidence
+  submergedShaftCount: number
+  basis: 'two_node' | 'one_node'
+}
+
 export type ProbePrediction = {
   probeId: string
   probeName: string
@@ -65,6 +75,7 @@ export type ProbePrediction = {
   steadyAmbientC: number | null
   effectiveShellCeilingC: number | null
   submergedShaftCount: number
+  thicknessEstimate: ThicknessEstimate | null
   points: [number, number][]
   ambient: AmbientPrediction
 }
@@ -886,6 +897,249 @@ function downsampleTrace(trace: [number, number][], maxPoints = MAX_CURVE_POINTS
   return out
 }
 
+const THICKNESS_MIN_MM = 10
+const THICKNESS_MAX_MM = 220
+const THICKNESS_MIN_RISE_C = 1.8
+
+/**
+ * Finite-Biot Fourier 1st-mode inversion parameters calibrated against 1D/2D/3D convective+evaporative
+ * PDE simulations and live 3-probe CQ60 hardware traces:
+ *   H_est = G * sqrt(alpha / lambda_obs) - filmMm
+ * where filmMm accounts for external oven boundary-layer resistance (2 * k_food / h_eff).
+ */
+const THICKNESS_SHAPE_PARAMS: Record<
+  FoodGeometryShape,
+  { g2: number; g1: number; filmMm: number }
+> = {
+  slab: { g2: 2.85, g1: 2.95, filmMm: 8.5 },
+  hybrid: { g2: 3.45, g1: 3.50, filmMm: 10.0 },
+  cylinder: { g2: 3.90, g1: 4.00, filmMm: 10.5 },
+  oval: { g2: 4.15, g1: 4.05, filmMm: 12.0 },
+}
+
+/**
+ * Estimate shortest-axis food thickness (or minor diameter) from unregularized post-inflection
+ * thermal relaxation rates on the active heating curve [startedAtMs, peakCoreTs].
+ * Truncating at peakCoreTs preserves the estimate cleanly after target is reached and during resting.
+ */
+function estimateFoodThickness(
+  snapshots: Snapshot[],
+  probeId: string,
+  allCoreSinceStart: SamplePoint[],
+  startedAtMs: number,
+  targetAmbientC: number | null,
+  profile: FoodProfile,
+): ThicknessEstimate | null {
+  if (allCoreSinceStart.length < 6) return null
+
+  const allAmbSinceStart = extractChannelSeries(
+    snapshots,
+    probeId,
+    'ambient',
+    startedAtMs - START_TOLERANCE_MS,
+  )
+
+  // Cap active heating window while probe is inside a hot cooker (ambient > core + 8°C and
+  // not in a post-pull ambient plunge >25°C below peak cooker temp), so carryover coasting
+  // or resting on a cool counter never overwrites the in-oven heating fit.
+  let peakVal = allCoreSinceStart[0].v
+  let peakIdx = 0
+  let maxAmbSeen = allAmbSinceStart.length > 0 ? allAmbSinceStart[0].v : Number.NEGATIVE_INFINITY
+  for (let i = 1; i < allCoreSinceStart.length; i++) {
+    const sample = allCoreSinceStart[i]
+    let stillInHeat = true
+    if (allAmbSinceStart.length >= 4) {
+      const ambAtSample = interpolateAt(allAmbSinceStart, sample.t, BLE_STALE_GAP_MS * 4)
+      if (ambAtSample !== null) {
+        if (ambAtSample > maxAmbSeen) maxAmbSeen = ambAtSample
+        const plungedFromCooker = maxAmbSeen > sample.v + 30 && ambAtSample < maxAmbSeen - 25
+        if (ambAtSample <= sample.v + 8 || plungedFromCooker) {
+          const inEarlyPreheat = sample.t - startedAtMs < 3 * 60_000
+            && targetAmbientC !== null
+            && targetAmbientC > sample.v + 15
+          if (!inEarlyPreheat && peakIdx >= 5) {
+            stillInHeat = false
+          }
+        }
+      }
+    }
+    if (!stillInHeat) continue
+    if (sample.v >= peakVal - 0.15) {
+      if (sample.v > peakVal) peakVal = sample.v
+      peakIdx = i
+    }
+  }
+
+  const activeCoreAll = allCoreSinceStart.slice(0, peakIdx + 1)
+  if (activeCoreAll.length < 6) return null
+
+  const peakEndTs = activeCoreAll[activeCoreAll.length - 1].t
+  const fitMinTs = Math.max(startedAtMs - START_TOLERANCE_MS, peakEndTs - FIT_WINDOW_MS)
+  const activeCore = activeCoreAll.filter((s) => s.t >= fitMinTs)
+  if (activeCore.length < 6) return null
+
+  const initSlice = activeCoreAll.slice(0, Math.min(8, activeCoreAll.length))
+  const initMinCoreC = Math.min(...initSlice.map((s) => s.v))
+  const riseC = peakVal - initMinCoreC
+  if (riseC < Math.max(THICKNESS_MIN_RISE_C, profile.warmupMinCoreRiseC)) return null
+
+  const gridStart = activeCore[0].t
+  const gridEnd = activeCore[activeCore.length - 1].t
+  const spanMs = gridEnd - gridStart
+  if (spanMs < profile.minSpanMs) return null
+
+  const heatingSnaps = snapshots.filter((snap) => Date.parse(snap.observed_at) <= peakEndTs + 2_000)
+  const heatingAmbSamples = extractChannelSeries(heatingSnaps, probeId, 'ambient', fitMinTs)
+    .filter((s) => s.t <= peakEndTs + 2_000)
+  const heatingAmb = predictAmbient(heatingAmbSamples, peakEndTs, 15 * 60_000, {
+    targetAmbientC,
+    startedAtMs,
+  })
+  const ambSteadyC = heatingAmb.steadyStateC
+  if (ambSteadyC === null || ambSteadyC <= peakVal + 2) return null
+
+  const minStepMs = profile.minSpanMs <= 90_000 ? 5_000 : 10_000
+  const stepMs = clamp(Math.round(spanMs / 60), minStepMs, 30_000)
+  const stepMin = stepMs / 60_000
+  const maxGapMs = Math.max(BLE_STALE_GAP_MS * 2, stepMs * 4)
+
+  const gridTimes: number[] = []
+  for (let t = gridStart; t < gridEnd; t += stepMs) {
+    gridTimes.push(t)
+  }
+  gridTimes.push(gridEnd)
+
+  const coreGrid = gridTimes.map((t) => interpolateAt(activeCore, t, maxGapMs))
+  const ambientGrid = heatingAmbSamples.length > 0
+    ? gridTimes.map((t) => interpolateAt(heatingAmbSamples, t, maxGapMs) ?? ambSteadyC)
+    : gridTimes.map(() => ambSteadyC)
+
+  const { shellGrid, submergedIndices } = buildSubmergedShellSeries(
+    heatingSnaps,
+    probeId,
+    fitMinTs,
+    gridTimes,
+    coreGrid,
+    ambientGrid,
+    maxGapMs,
+    profile.maxSubmergedRatio,
+  )
+
+  const coreSmooth = smoothSeries(coreGrid)
+  const shellSmooth = smoothSeries(shellGrid)
+  const ambientSmooth = smoothSeries(ambientGrid)
+
+  // Skip initial S-curve dead-time toe so thermal arrival lag doesn't bias observed diffusivity low.
+  const coreToeC = initMinCoreC + Math.min(3.5, Math.max(0.6, 0.25 * riseC))
+  const shellToeC = initMinCoreC + Math.min(2.0, 0.15 * riseC)
+  const decayMs = Math.max(6 * 60_000, 0.35 * spanMs)
+  const phaseFn = profile.phaseFactor
+  const earlyModeBoost = 1 + 1.2 / (riseC + 2.5)
+  const shapeParams = THICKNESS_SHAPE_PARAMS[profile.geometryShape]
+  const alpha = profile.thermalDiffusivityMm2PerMin
+
+  const confidenceFor = (basis: 'two_node' | 'one_node'): ThicknessConfidence => {
+    if (basis === 'two_node' && riseC >= 12 && spanMs >= 2.5 * profile.minSpanMs) return 'high'
+    if (riseC >= 5 && spanMs >= 1.5 * profile.minSpanMs) return 'medium'
+    return 'low'
+  }
+
+  if (submergedIndices.length > 0) {
+    let bNum = 0
+    let bDen = 0
+    let bPairs = 0
+    for (let i = 1; i < gridTimes.length - 1; i++) {
+      const cp = coreSmooth[i - 1]
+      const cc = coreSmooth[i]
+      const cn = coreSmooth[i + 1]
+      const sc = shellSmooth[i]
+      if (cp === null || cc === null || cn === null || sc === null) continue
+      if (cc < coreToeC) continue
+      const phase = phaseFn ? phaseFn(cc) : 1
+      const grad = (sc - cc) * phase
+      if (grad <= 0.3) continue
+      const dTc = (cn - cp) / (2 * stepMin)
+      const w = Math.exp(-(gridEnd - gridTimes[i]) / decayMs)
+      bNum += w * grad * dTc
+      bDen += w * grad * grad
+      bPairs++
+    }
+
+    const validShell = shellSmooth.filter((v): v is number => v !== null)
+    const latestShellC = validShell.length > 0 ? validShell[validShell.length - 1] : peakVal
+    const teffC = Math.max(latestShellC + 2, wetSurfaceCeilingForProfile(ambSteadyC, profile))
+    let ksNum = 0
+    let ksDen = 0
+    let ksPairs = 0
+    for (let i = 1; i < gridTimes.length - 1; i++) {
+      const sp = shellSmooth[i - 1]
+      const sc = shellSmooth[i]
+      const sn = shellSmooth[i + 1]
+      const cc = coreSmooth[i]
+      if (sp === null || sc === null || sn === null) continue
+      if (cc !== null && cc < shellToeC) continue
+      const gap = teffC - sc
+      if (gap <= 0.5) continue
+      const dTs = (sn - sp) / (2 * stepMin)
+      const w = Math.exp(-(gridEnd - gridTimes[i]) / decayMs)
+      ksNum += w * gap * dTs
+      ksDen += w * gap * gap
+      ksPairs++
+    }
+
+    if (bPairs >= 3 && ksPairs >= 3 && bDen > 1e-6 && ksDen > 1e-6) {
+      const betaObs = (bNum / bDen) * earlyModeBoost
+      const ksObs = ksNum / ksDen
+      if (betaObs > 0.0005 && ksObs > 0.0005) {
+        const lam2 = (betaObs * ksObs) / (betaObs + ksObs)
+        const rawMm = shapeParams.g2 * Math.sqrt(alpha / lam2) - shapeParams.filmMm
+        return {
+          thicknessMm: Number(clamp(rawMm, THICKNESS_MIN_MM, THICKNESS_MAX_MM).toFixed(1)),
+          confidence: confidenceFor('two_node'),
+          submergedShaftCount: submergedIndices.length,
+          basis: 'two_node',
+        }
+      }
+    }
+  }
+
+  let k1Num = 0
+  let k1Den = 0
+  let k1Pairs = 0
+  for (let i = 1; i < gridTimes.length - 1; i++) {
+    const cp = coreSmooth[i - 1]
+    const cc = coreSmooth[i]
+    const cn = coreSmooth[i + 1]
+    const ac = ambientSmooth[i]
+    if (cp === null || cc === null || cn === null || ac === null) continue
+    if (cc < coreToeC) continue
+    const effAmb = Math.max(cc + 3, wetSurfaceCeilingForProfile(ac, profile))
+    const phase = phaseFn ? phaseFn(cc) : 1
+    const gap = (effAmb - cc) * phase
+    if (gap <= 1.0) continue
+    const dTc = (cn - cp) / (2 * stepMin)
+    const w = Math.exp(-(gridEnd - gridTimes[i]) / decayMs)
+    k1Num += w * gap * dTc
+    k1Den += w * gap * gap
+    k1Pairs++
+  }
+
+  if (k1Pairs >= 3 && k1Den > 1e-6) {
+    const k1Obs = (k1Num / k1Den) * earlyModeBoost
+    if (k1Obs > 0.0004) {
+      const rawMm = shapeParams.g1 * Math.sqrt(alpha / k1Obs) - shapeParams.filmMm
+      return {
+        thicknessMm: Number(clamp(rawMm, THICKNESS_MIN_MM, THICKNESS_MAX_MM).toFixed(1)),
+        confidence: confidenceFor('one_node'),
+        submergedShaftCount: submergedIndices.length,
+        basis: 'one_node',
+      }
+    }
+  }
+
+  return null
+}
+
 /**
  * Predict food-core trajectory to targetTempC and steady-state ambient trajectory for a single probe.
  * Uses the probe's FoodProfile priors and optional per-probe Cooker targetAmbientC with smooth sensor handoff.
@@ -945,27 +1199,43 @@ export function predictProbe(
     steadyAmbientC: ambient.steadyStateC,
     effectiveShellCeilingC: null,
     submergedShaftCount: 0,
+    thicknessEstimate: null,
     points: [],
     ambient,
   }
 
-  if (targetTempC === null) {
-    return { ...base, state: 'disabled' }
-  }
   if (startedAtMs === null) {
-    return { ...base, state: 'not_started' }
+    return { ...base, state: targetTempC === null ? 'disabled' : 'not_started' }
   }
   if (currentCoreC === null) {
-    return { ...base, state: 'unavailable' }
+    return { ...base, state: targetTempC === null ? 'disabled' : 'unavailable' }
   }
 
   const allCoreSinceStart = extractChannelSeries(snapshots, probe.id, 'food_core', startedAtMs - START_TOLERANCE_MS)
   if (detectProbeRemoved(allCoreSinceStart, ambientSamples)) {
-    return { ...base, state: 'removed' }
+    return { ...base, state: targetTempC === null ? 'disabled' : 'removed' }
+  }
+
+  const thicknessEstimate = estimateFoodThickness(
+    snapshots,
+    probe.id,
+    allCoreSinceStart,
+    startedAtMs,
+    targetAmbientC,
+    profile,
+  )
+  const baseWithThickness: Omit<ProbePrediction, 'state'> = {
+    ...base,
+    thicknessEstimate,
+    submergedShaftCount: thicknessEstimate?.submergedShaftCount ?? 0,
+  }
+
+  if (targetTempC === null) {
+    return { ...baseWithThickness, state: 'disabled' }
   }
 
   if (currentCoreC >= targetTempC) {
-    return { ...base, state: 'reached', remainingMs: 0, etaMs: fitTimeMs }
+    return { ...baseWithThickness, state: 'reached', remainingMs: 0, etaMs: fitTimeMs }
   }
 
   let peakCoreC = currentCoreC
@@ -973,7 +1243,7 @@ export function predictProbe(
     if (sample.v > peakCoreC) peakCoreC = sample.v
   }
   if (peakCoreC >= targetTempC) {
-    return { ...base, state: 'resting', remainingMs: 0, etaMs: fitTimeMs }
+    return { ...baseWithThickness, state: 'resting', remainingMs: 0, etaMs: fitTimeMs }
   }
 
   const fitMinTs = Math.max(startedAtMs - START_TOLERANCE_MS, fitTimeMs - FIT_WINDOW_MS)
@@ -982,11 +1252,11 @@ export function predictProbe(
     ? coreSamples[coreSamples.length - 1].t - coreSamples[0].t
     : 0
   if (coreSamples.length < 5 || coreSpanMs < profile.minSpanMs) {
-    return { ...base, state: 'insufficient' }
+    return { ...baseWithThickness, state: 'insufficient' }
   }
 
   if (ambient.steadyStateC !== null && targetTempC >= ambient.steadyStateC - UNREACHABLE_MARGIN_C) {
-    return { ...base, state: 'unreachable' }
+    return { ...baseWithThickness, state: 'unreachable' }
   }
 
   const initialSlice = allCoreSinceStart.slice(0, Math.min(8, allCoreSinceStart.length))
@@ -994,7 +1264,7 @@ export function predictProbe(
   const coreRiseC = currentCoreC - initialMinCoreC
   const elapsedMs = Math.max(0, fitTimeMs - startedAtMs)
   if (elapsedMs < profile.warmupMaxMs && coreRiseC < profile.warmupMinCoreRiseC) {
-    return { ...base, state: 'warming_up' }
+    return { ...baseWithThickness, state: 'warming_up' }
   }
 
   const gridStart = coreSamples[0].t
@@ -1047,7 +1317,7 @@ export function predictProbe(
     && ambient.steadyStateC !== null
   ) {
     if (elapsedMs >= 30 * 60_000 && recentCoreSlope <= 0.015) {
-      return { ...base, submergedShaftCount: submergedIndices.length, state: 'stalled' }
+      return { ...baseWithThickness, submergedShaftCount: submergedIndices.length, state: 'stalled' }
     }
     const twoNode = fitTwoNodeParams(
       gridTimes, coreSmooth, shellSmooth, ambient.steadyStateC,
@@ -1057,7 +1327,7 @@ export function predictProbe(
       const sim = integrateTwoNode(fitTimeMs, currentCoreC, latestShellC, targetTempC, twoNode, ambient, profile)
       if (sim.etaMs !== null && sim.remainingMs !== null) {
         return {
-          ...base,
+          ...baseWithThickness,
           state: 'estimated',
           model: 'two_node',
           effectiveShellCeilingC: twoNode.teffC,
@@ -1068,7 +1338,7 @@ export function predictProbe(
         }
       }
       return {
-        ...base,
+        ...baseWithThickness,
         state: 'beyond_horizon',
         model: 'two_node',
         effectiveShellCeilingC: twoNode.teffC,
@@ -1080,7 +1350,7 @@ export function predictProbe(
 
   // Fallback 1: 1-node Newton/Fourier exponential model using ambient prediction.
   if (recentCoreSlope <= 0.02) {
-    return { ...base, submergedShaftCount: submergedIndices.length, state: 'stalled' }
+    return { ...baseWithThickness, submergedShaftCount: submergedIndices.length, state: 'stalled' }
   }
 
   if (ambient.state !== 'unavailable') {
@@ -1089,7 +1359,7 @@ export function predictProbe(
       const sim = integrateOneNode(fitTimeMs, currentCoreC, targetTempC, k, ambient, profile)
       if (sim.etaMs !== null && sim.remainingMs !== null) {
         return {
-          ...base,
+          ...baseWithThickness,
           state: 'estimated',
           model: 'one_node',
           submergedShaftCount: submergedIndices.length,
@@ -1099,7 +1369,7 @@ export function predictProbe(
         }
       }
       return {
-        ...base,
+        ...baseWithThickness,
         state: 'beyond_horizon',
         model: 'one_node',
         submergedShaftCount: submergedIndices.length,
@@ -1111,13 +1381,13 @@ export function predictProbe(
   // Fallback 2: Robust linear extrapolation when ambient sensor & target ambient are absent.
   const remainingMin = (targetTempC - currentCoreC) / recentCoreSlope
   if (!Number.isFinite(remainingMin) || remainingMin <= 0) {
-    return { ...base, state: 'stalled' }
+    return { ...baseWithThickness, state: 'stalled' }
   }
   const remainingMs = Math.round(remainingMin * 60_000)
   if (remainingMs > PREDICTION_MAX_HORIZON_MS) {
     const endTemp = currentCoreC + recentCoreSlope * (PREDICTION_MAX_HORIZON_MS / 60_000)
     return {
-      ...base,
+      ...baseWithThickness,
       state: 'beyond_horizon',
       model: 'linear',
       points: [
@@ -1128,7 +1398,7 @@ export function predictProbe(
   }
   const etaMs = fitTimeMs + remainingMs
   return {
-    ...base,
+    ...baseWithThickness,
     state: 'estimated',
     model: 'linear',
     etaMs,
@@ -1244,6 +1514,12 @@ export function buildAmbientProjectionPoints(
     if (valC === null || !Number.isFinite(valC)) return []
     return [[t, celsiusToDisplay(valC, unit)]]
   })
+}
+
+export function formatThicknessEstimate(estimate: ThicknessEstimate, unit: Unit): string {
+  const mm = Math.round(estimate.thicknessMm)
+  const inches = (estimate.thicknessMm / 25.4).toFixed(1)
+  return unit === 'F' ? `~${inches}" (${mm} mm)` : `~${mm} mm (${inches}")`
 }
 
 export function celsiusToDisplay(c: number, unit: Unit): number {

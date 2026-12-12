@@ -4,7 +4,7 @@ import { FOOD_PROFILES, getFoodProfile } from './foodProfiles.ts'
 import {
   buildAmbientProjectionPoints, celsiusToDisplay, computePredictionHistorySeconds,
   computePredictionWindow, detectProbeRemoved, formatPredictionSummary,
-  formatRemainingDuration, predictAmbient, predictProbe, type SamplePoint,
+  formatRemainingDuration, formatThicknessEstimate, predictAmbient, predictProbe, type SamplePoint,
 } from './prediction.ts'
 import type { Reading, Snapshot } from './telemetry.ts'
 
@@ -344,7 +344,8 @@ test('computePredictionWindow spans furthest active ETA and formats durations cl
     state: 'estimated' as const, model: 'two_node' as const,
     targetTempC: 74, targetAmbientC: null, startedAtMs: startMs, currentCoreC: 60,
     etaMs: fitMs + 20 * 60_000, remainingMs: 20 * 60_000, elapsedMs: 20 * 60_000,
-    steadyAmbientC: 120, effectiveShellCeilingC: 105, submergedShaftCount: 2, points: [], ambient: dummyAmbient,
+    steadyAmbientC: 120, effectiveShellCeilingC: 105, submergedShaftCount: 2,
+    thicknessEstimate: null, points: [], ambient: dummyAmbient,
   }
   const p2 = {
     ...p1, probeId: 'p2', probeName: 'P2',
@@ -712,4 +713,158 @@ test('chicken breast, steak, and brisket starter profiles project accurately acr
       `${scenario.id} ETA (${predRem.toFixed(1)}m) should be within 15% of true (${trueRem.toFixed(1)}m)`,
     )
   }
+})
+
+test('estimates shortest-axis food thickness across thin/medium/thick PDE salmon fillets and preserves estimate during rest', () => {
+  // 1D finite-difference slab heat-conduction PDE across vertical thickness H (mm)
+  // with angled 65mm horizontal probe insertion so multiple shaft sensors are submerged even in thin fillets.
+  function simulateSalmonSlabPDE(thicknessMm: number, durationMin: number, restAfterMin: number | null = null) {
+    const alpha = 8.5 // mm^2/min
+    const hConv = 0.045
+    const N = 36
+    const halfH = thicknessMm / 2
+    const dz = halfH / N
+    let T = new Array<number>(N + 1).fill(6)
+    const dtMin = Math.min(0.002, 0.2 * (dz * dz) / alpha)
+    const stepsPerSample = Math.max(1, Math.round((5 / 60) / dtMin))
+    const actualDt = (5 / 60) / stepsPerSample
+    const startMs = Date.UTC(2026, 11, 13, 18, 0, 0)
+    const snaps: Snapshot[] = []
+    const shaftDepths = [5, 28, 52, 76]
+    const totalSamples = Math.round((durationMin * 60) / 5)
+
+    for (let s = 0; s <= totalSamples; s++) {
+      const min = (s * 5) / 60
+      const tMs = startMs + s * 5000
+      const inOven = restAfterMin === null || min <= restAfterMin
+      const envTempC = inOven ? 204 : 23
+      const measuredAmb = inOven
+        ? 204 - (204 - 24) * Math.exp(-min / 1.3)
+        : 23 + (204 - 23) * Math.exp(-(min - (restAfterMin ?? min)) / 0.8)
+
+      const sampleAtZ = (zAbs: number) => {
+        if (zAbs >= halfH) {
+          const excess = Math.min(1, (zAbs - halfH) / 15)
+          return T[N] + (0.35 + 0.6 * excess) * (measuredAmb - T[N])
+        }
+        return T[Math.min(N, Math.max(0, Math.round((zAbs / halfH) * N)))]
+      }
+
+      const shaftTemps = shaftDepths.map((d) => (
+        sampleAtZ(halfH * (0.08 + 0.92 * Math.max(0, d - 5) / 60))
+      ))
+
+      snaps.push({
+        source: 'ble',
+        device_id: 'ble-relay',
+        observed_at: new Date(tMs).toISOString(),
+        probes: [{ id: 'p1', name: 'Salmon' }],
+        readings: [
+          makeReading('p1', 'food_core', null, Number(T[0].toFixed(2)), tMs),
+          makeReading('p1', 'ambient', null, Number(measuredAmb.toFixed(2)), tMs),
+          ...shaftTemps.map((v, idx) => makeReading('p1', 'internal_shaft', idx, Number(v.toFixed(2)), tMs)),
+        ],
+      })
+
+      for (let k = 0; k < stepsPerSample; k++) {
+        const next = T.slice()
+        next[0] = T[0] + actualDt * alpha * (2 * (T[1] - T[0])) / (dz * dz)
+        for (let i = 1; i < N; i++) {
+          next[i] = T[i] + actualDt * alpha * (T[i + 1] - 2 * T[i] + T[i - 1]) / (dz * dz)
+        }
+        const tSurf = T[N]
+        const effAmb = inOven && tSurf > 87 ? 92 + 0.08 * (envTempC - 92) : envTempC
+        const flux = (inOven && tSurf > 87 ? hConv * 2.2 : hConv) * (effAmb - tSurf)
+        next[N] = T[N] + actualDt * alpha * (2 * (T[N - 1] - T[N]) / (dz * dz) + (2 * flux) / dz)
+        T = next
+      }
+    }
+    return { snaps, startMs }
+  }
+
+  const estimates: Record<number, number> = {}
+  for (const trueMm of [18, 26, 36]) {
+    const checkMin = trueMm <= 26 ? 9 : 13
+    const { snaps, startMs } = simulateSalmonSlabPDE(trueMm, checkMin)
+    const fitMs = startMs + checkMin * 60_000
+    const pred = predictProbe(
+      snaps,
+      {
+        id: 'p1',
+        name: 'Salmon',
+        food_type: 'salmon',
+        target_temp_c: 51.67,
+        target_ambient_c: 204,
+        prediction_started_at: new Date(startMs).toISOString(),
+      },
+      fitMs,
+    )
+    assert.ok(pred.thicknessEstimate !== null, `expected thickness estimate for ${trueMm}mm salmon`)
+    assert.equal(pred.thicknessEstimate.basis, 'two_node')
+    assert.ok(
+      Math.abs(pred.thicknessEstimate.thicknessMm - trueMm) <= 3.5,
+      `estimated ${pred.thicknessEstimate.thicknessMm}mm should be within 3.5mm of true ${trueMm}mm`,
+    )
+    estimates[trueMm] = pred.thicknessEstimate.thicknessMm
+  }
+  assert.ok(estimates[18] < estimates[26] && estimates[26] < estimates[36], 'thickness estimates must increase monotonically')
+
+  // Verify thickness works when Target is N/A (disabled), persists cleanly during counter carryover & resting, and clears on removal!
+  const { snaps: fullCook, startMs } = simulateSalmonSlabPDE(26, 22, 11.5)
+  const startIso = new Date(startMs).toISOString()
+
+  // 1. Target = null (N/A) at t = 9m still computes thicknessEstimate once On heat is active
+  const at9m = startMs + 9 * 60_000
+  const snaps9m = fullCook.filter((s) => Date.parse(s.observed_at) <= at9m)
+  const naTargetPred = predictProbe(
+    snaps9m,
+    { id: 'p1', name: 'Salmon', food_type: 'salmon', target_temp_c: null, prediction_started_at: startIso },
+    at9m,
+  )
+  assert.equal(naTargetPred.state, 'disabled')
+  assert.ok(naTargetPred.thicknessEstimate !== null)
+  assert.match(formatThicknessEstimate(naTargetPred.thicknessEstimate, 'F'), /^~1\.[01]" \(2[4-8] mm\)$/)
+  assert.match(formatThicknessEstimate(naTargetPred.thicknessEstimate, 'C'), /^~2[4-8] mm \(1\.[01]"\)$/)
+
+  // 2. Pulled from oven at t = 11.5m (core > 125°F) and resting on 23°C counter through t = 21m -> thickness stays locked!
+  const at11_5m = startMs + 11.5 * 60_000
+  const pullPred = predictProbe(
+    fullCook.filter((s) => Date.parse(s.observed_at) <= at11_5m),
+    { id: 'p1', name: 'Salmon', food_type: 'salmon', target_temp_c: 51.67, prediction_started_at: startIso },
+    at11_5m,
+  )
+  const at21m = startMs + 21 * 60_000
+  const restPred = predictProbe(
+    fullCook.filter((s) => Date.parse(s.observed_at) <= at21m),
+    { id: 'p1', name: 'Salmon', food_type: 'salmon', target_temp_c: 51.67, prediction_started_at: startIso },
+    at21m,
+  )
+  assert.equal(restPred.state, 'resting')
+  assert.ok(pullPred.thicknessEstimate !== null && restPred.thicknessEstimate !== null)
+  assert.ok(
+    Math.abs(restPred.thicknessEstimate.thicknessMm - pullPred.thicknessEstimate.thicknessMm) <= 1.0,
+    `resting thickness (${restPred.thicknessEstimate.thicknessMm}mm) should match end-of-heat (${pullPred.thicknessEstimate.thicknessMm}mm)`,
+  )
+
+  // 3. Probe pulled out of salmon (steep core cliff) -> clears thicknessEstimate
+  const removedSnaps: Snapshot[] = [
+    ...fullCook,
+    {
+      source: 'ble',
+      device_id: 'ble-relay',
+      observed_at: new Date(at21m + 60_000).toISOString(),
+      probes: [{ id: 'p1', name: 'Salmon' }],
+      readings: [
+        makeReading('p1', 'food_core', null, 25, at21m + 60_000),
+        makeReading('p1', 'ambient', null, 23, at21m + 60_000),
+      ],
+    },
+  ]
+  const removedPred = predictProbe(
+    removedSnaps,
+    { id: 'p1', name: 'Salmon', food_type: 'salmon', target_temp_c: 51.67, prediction_started_at: startIso },
+    at21m + 60_000,
+  )
+  assert.equal(removedPred.state, 'removed')
+  assert.equal(removedPred.thicknessEstimate, null)
 })

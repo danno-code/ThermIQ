@@ -30,6 +30,8 @@ export type FoodTypeId =
 
 export type FoodCategory = 'General' | 'Seafood' | 'Poultry' | 'Beef' | 'Pork' | 'Sides'
 
+export type FoodGeometryShape = 'slab' | 'cylinder' | 'oval' | 'hybrid'
+
 export type FoodProfile = {
   id: FoodTypeId
   label: string
@@ -37,6 +39,10 @@ export type FoodProfile = {
   calibrationStatus: 'auto' | 'calibrated' | 'literature_starter'
   /** Suggested core target (°C) auto-filled when selected; user can override freely. */
   defaultTargetC: number | null
+  /** Published food thermal diffusivity alpha = k / (rho * Cp) in mm^2/min (ASHRAE / USDA tables). */
+  thermalDiffusivityMm2PerMin: number
+  /** Dominant conduction geometry across shortest dimension (slab thickness or cylinder/oval minor diameter). */
+  geometryShape: FoodGeometryShape
   /** Minimum post-start span (ms) before emitting a numeric projection. */
   minSpanMs: number
   /** Maximum duration (ms) of early thermal-lag grace state ('warming_up'). */
@@ -99,6 +105,8 @@ export const FOOD_PROFILES: readonly FoodProfile[] = [
     category: 'General',
     calibrationStatus: 'auto',
     defaultTargetC: null,
+    thermalDiffusivityMm2PerMin: 8.0,
+    geometryShape: 'hybrid',
     minSpanMs: 2 * 60 * 1000,
     warmupMaxMs: 10 * 60 * 1000,
     warmupMinCoreRiseC: 1.5,
@@ -116,6 +124,8 @@ export const FOOD_PROFILES: readonly FoodProfile[] = [
     category: 'Seafood',
     calibrationStatus: 'literature_starter',
     defaultTargetC: 51.67, // 125.0°F (medium / flaky culinary preset)
+    thermalDiffusivityMm2PerMin: 8.5, // ~1.41 x 10^-7 m^2/s
+    geometryShape: 'slab',
     minSpanMs: 75 * 1000,
     warmupMaxMs: 5 * 60 * 1000,
     warmupMinCoreRiseC: 0.8,
@@ -133,6 +143,8 @@ export const FOOD_PROFILES: readonly FoodProfile[] = [
     category: 'Seafood',
     calibrationStatus: 'literature_starter',
     defaultTargetC: 57.22, // 135.0°F (tender flaky white fish)
+    thermalDiffusivityMm2PerMin: 8.7, // ~1.45 x 10^-7 m^2/s
+    geometryShape: 'slab',
     minSpanMs: 75 * 1000,
     warmupMaxMs: 5 * 60 * 1000,
     warmupMinCoreRiseC: 0.8,
@@ -151,6 +163,8 @@ export const FOOD_PROFILES: readonly FoodProfile[] = [
     category: 'Poultry',
     calibrationStatus: 'literature_starter',
     defaultTargetC: 73.89, // 165.0°F (USDA poultry safety standard)
+    thermalDiffusivityMm2PerMin: 7.4, // ~1.23 x 10^-7 m^2/s
+    geometryShape: 'slab',
     minSpanMs: 90 * 1000,
     warmupMaxMs: 6 * 60 * 1000,
     warmupMinCoreRiseC: 1.0,
@@ -168,6 +182,8 @@ export const FOOD_PROFILES: readonly FoodProfile[] = [
     category: 'Poultry',
     calibrationStatus: 'literature_starter',
     defaultTargetC: 73.89, // 165.0°F
+    thermalDiffusivityMm2PerMin: 7.5, // ~1.25 x 10^-7 m^2/s
+    geometryShape: 'oval',
     minSpanMs: 2 * 60 * 1000,
     warmupMaxMs: 10 * 60 * 1000,
     warmupMinCoreRiseC: 1.5,
@@ -186,6 +202,8 @@ export const FOOD_PROFILES: readonly FoodProfile[] = [
     category: 'Beef',
     calibrationStatus: 'literature_starter',
     defaultTargetC: 54.44, // 130.0°F (medium-rare)
+    thermalDiffusivityMm2PerMin: 7.7, // ~1.28 x 10^-7 m^2/s
+    geometryShape: 'slab',
     minSpanMs: 75 * 1000,
     warmupMaxMs: 5 * 60 * 1000,
     warmupMinCoreRiseC: 0.9,
@@ -203,6 +221,8 @@ export const FOOD_PROFILES: readonly FoodProfile[] = [
     category: 'Beef',
     calibrationStatus: 'literature_starter',
     defaultTargetC: 57.22, // 135.0°F (medium-rare roast)
+    thermalDiffusivityMm2PerMin: 7.6, // ~1.27 x 10^-7 m^2/s
+    geometryShape: 'oval',
     minSpanMs: 2 * 60 * 1000,
     warmupMaxMs: 12 * 60 * 1000,
     warmupMinCoreRiseC: 1.5,
@@ -220,6 +240,8 @@ export const FOOD_PROFILES: readonly FoodProfile[] = [
     category: 'Beef',
     calibrationStatus: 'literature_starter',
     defaultTargetC: 95.0, // 203.0°F (probe-tender collagen render)
+    thermalDiffusivityMm2PerMin: 7.3, // ~1.22 x 10^-7 m^2/s
+    geometryShape: 'slab',
     minSpanMs: 3 * 60 * 1000,
     warmupMaxMs: 15 * 60 * 1000,
     warmupMinCoreRiseC: 1.5,
@@ -238,6 +260,8 @@ export const FOOD_PROFILES: readonly FoodProfile[] = [
     category: 'Pork',
     calibrationStatus: 'literature_starter',
     defaultTargetC: 62.78, // 145.0°F (USDA tender pork standard)
+    thermalDiffusivityMm2PerMin: 7.5, // ~1.25 x 10^-7 m^2/s
+    geometryShape: 'slab',
     minSpanMs: 90 * 1000,
     warmupMaxMs: 6 * 60 * 1000,
     warmupMinCoreRiseC: 1.0,
@@ -255,6 +279,8 @@ export const FOOD_PROFILES: readonly FoodProfile[] = [
     category: 'Pork',
     calibrationStatus: 'literature_starter',
     defaultTargetC: 95.0, // 203.0°F (shreddable collagen render)
+    thermalDiffusivityMm2PerMin: 7.0, // ~1.17 x 10^-7 m^2/s
+    geometryShape: 'oval',
     minSpanMs: 3 * 60 * 1000,
     warmupMaxMs: 15 * 60 * 1000,
     warmupMinCoreRiseC: 1.5,
@@ -272,6 +298,8 @@ export const FOOD_PROFILES: readonly FoodProfile[] = [
     category: 'Pork',
     calibrationStatus: 'literature_starter',
     defaultTargetC: 71.11, // 160.0°F (USDA ground meat standard)
+    thermalDiffusivityMm2PerMin: 7.4, // ~1.23 x 10^-7 m^2/s
+    geometryShape: 'cylinder',
     minSpanMs: 75 * 1000,
     warmupMaxMs: 5 * 60 * 1000,
     warmupMinCoreRiseC: 1.0,
@@ -290,6 +318,8 @@ export const FOOD_PROFILES: readonly FoodProfile[] = [
     category: 'Sides',
     calibrationStatus: 'calibrated',
     defaultTargetC: 96.11, // 205.0°F (empirically calibrated on 3-probe CQ60 live cook)
+    thermalDiffusivityMm2PerMin: 9.0, // ~1.50 x 10^-7 m^2/s
+    geometryShape: 'oval',
     minSpanMs: 2 * 60 * 1000,
     warmupMaxMs: 10 * 60 * 1000,
     warmupMinCoreRiseC: 1.5,

@@ -137,7 +137,7 @@ export default function TemperatureChart({
 
   const nowMs = Date.now()
   const hasActiveTargets = probes.some(
-    (probe) => probe.target_temp_c != null && probe.prediction_started_at != null,
+    (probe) => probe.prediction_started_at != null || probe.target_temp_c != null,
   )
   const needsPredictions = !saved && (effectiveMode === 'prediction' || hasActiveTargets)
   const predictionHistorySeconds = needsPredictions ? computePredictionHistorySeconds(probes, nowMs) : 0

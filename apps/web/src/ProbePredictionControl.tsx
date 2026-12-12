@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { FOOD_CATEGORIES, FOOD_PROFILES, getFoodProfile, type FoodTypeId } from './foodProfiles.ts'
 import {
-  celsiusToDisplay, displayToCelsius, formatPredictionSummary,
+  celsiusToDisplay, displayToCelsius, formatPredictionSummary, formatThicknessEstimate,
   type ProbePrediction,
 } from './prediction.ts'
 import type { ProbeInfo, Unit } from './telemetry.ts'
@@ -176,6 +176,16 @@ export default function ProbePredictionControl({
         ? 'prediction-eta prediction-eta-warn'
         : 'prediction-eta'
 
+  const thickness = prediction?.thicknessEstimate ?? null
+  const showThicknessRow = hasStarted
+    && prediction?.state !== 'removed'
+    && prediction?.state !== 'unavailable'
+  const thicknessTooltip = thickness
+    ? `Estimated shortest-axis thickness from live heat diffusion (${thickness.confidence} confidence${
+      thickness.submergedShaftCount > 0 ? ` · ${thickness.submergedShaftCount}/4 shaft sensors in food` : ''
+    })`
+    : 'Waiting for core temperature rise to estimate food thickness'
+
   return (
     <div className="probe-prediction">
       <label className="probe-target-label">
@@ -339,6 +349,20 @@ export default function ProbePredictionControl({
           <span className="probe-heat-status">Not on heat</span>
         )}
       </div>
+
+      {showThicknessRow && (
+        <div className="probe-thickness-row" title={thicknessTooltip}>
+          <span>Est. thickness</span>
+          {thickness ? (
+            <strong className={`probe-thickness-value confidence-${thickness.confidence}`}>
+              {formatThicknessEstimate(thickness, unit)}
+              {thickness.confidence === 'low' ? ' · early' : ''}
+            </strong>
+          ) : (
+            <span className="probe-thickness-pending">Warming up…</span>
+          )}
+        </div>
+      )}
 
       {hasTarget && (
         <p className={readoutClass} role="status">
