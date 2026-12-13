@@ -1,5 +1,6 @@
 import type { Snapshot } from './telemetry.ts'
 
+export const BLE_STALE_GAP_MS = 10 * 1000
 const HISTORY_WINDOW_MS = 10 * 60 * 1000
 const MAX_SNAPSHOTS = 300
 
