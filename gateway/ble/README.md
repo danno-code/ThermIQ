@@ -75,6 +75,15 @@ payloads, unknown protocol majors and malformed packets are discarded.
    pio device monitor -b 115200
    ```
 
+   To also include per-packet BLE signal strength (`rssi_dbm` from
+   `NimBLEAdvertisedDevice::getRSSI()`) in relay POST payloads for `--debug storelog`
+   diagnostics, build and upload the `m5stack-atom-relay-rssi` environment instead
+   (which adds `-DTHERMIQ_RELAY_INCLUDE_RSSI`):
+
+   ```sh
+   pio run -e m5stack-atom-relay-rssi -t upload
+   ```
+
 4. Reset the board with probes awake. The relay synchronizes its clock with
    NTP before posting. Confirm `"status":"uploaded"` in serial and match
    each probe to the ThermIQ dashboard. For a bench check, the original

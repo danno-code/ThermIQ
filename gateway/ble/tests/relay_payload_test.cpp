@@ -16,6 +16,11 @@ int main() {
     assert(body.find("\"probe_id\":\"aa:bb:cc:dd:ee:ff\"") != std::string::npos);
     assert(body.find("\"probe_tip_1_temperature\":-0.1") != std::string::npos);
     assert(body.find("\"probe_tip_2_temperature\":null") != std::string::npos);
+    assert(body.find("\"rssi_dbm\"") == std::string::npos);
+
+    const int rssi = -72;
+    const auto bodyWithRssi = relayPayload(address, packet, uuid, timestamp, &rssi);
+    assert(bodyWithRssi.find("\"rssi_dbm\":-72") != std::string::npos);
 
     packet.type = PacketType::Status;
     packet.batteryPercent = 92;

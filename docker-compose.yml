@@ -7,8 +7,11 @@ services:
       THERMIQ_RELAY_TOKEN: ${THERMIQ_RELAY_TOKEN:-}
       THERMIQ_RELAY_DB: /data/relay.sqlite3
       THERMIQ_SESSION_DB: /data/sessions.sqlite3
+      THERMIQ_DEBUG: ${THERMIQ_DEBUG:-}
+      THERMIQ_RAW_LOG_PATH: /logs/raw_telemetry.jsonl
     volumes:
       - relay-data:/data
+      - ./logs:/logs
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/api/health', timeout=2).close()"]
       interval: 10s
