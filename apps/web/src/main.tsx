@@ -1,8 +1,9 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { formatTemperature, type Reading, type Snapshot, type Unit } from './telemetry.ts'
+import { batteryStatus, formatTemperature, type Reading, type Snapshot, type Unit } from './telemetry.ts'
 import { recordSnapshot } from './history.ts'
 import BluetoothScan from './BluetoothScan.tsx'
+import ProbeSettings from './ProbeSettings.tsx'
 import PublicCook from './PublicCook.tsx'
 import CookSessions from './CookSessions.tsx'
 import EquipmentEditor from './EquipmentEditor.tsx'
@@ -18,6 +19,17 @@ type DashboardState =
 
 function temperature(reading: Reading | undefined, unit: Unit) {
   return formatTemperature(reading?.quality === 'valid' ? reading.temperature_c : null, unit)
+}
+
+function BatteryIcon({ percent }: { percent: number | null }) {
+  const fillWidth = percent == null ? 0 : Math.max(1, Math.round(percent / 100 * 12))
+  return (
+    <svg width="18" height="11" viewBox="0 0 18 11" aria-hidden="true">
+      <rect x="0.75" y="0.75" width="14.5" height="9.5" rx="2" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      <rect x="16" y="3.2" width="1.8" height="4.6" rx="0.8" fill="currentColor" />
+      {fillWidth > 0 && <rect x="2" y="2" width={fillWidth} height="7" rx="1" fill="currentColor" />}
+    </svg>
+  )
 }
 
 function App() {
@@ -101,6 +113,7 @@ function App() {
   }, [])
 
   const snapshot = state.status === 'ready' ? state.snapshot : undefined
+  const probeNames = snapshot ? Object.fromEntries(snapshot.probes.map((probe) => [probe.id, probe.name])) : undefined
   const source = snapshot?.source === 'simulator' ? 'Simulator'
     : snapshot?.device_id === 'direct-ble' ? 'Direct Bluetooth' : 'Bluetooth relay'
 
@@ -141,9 +154,22 @@ function App() {
                 const core = readings.find((reading) => reading.sensor_type === 'food_core')
                 const ambient = readings.find((reading) => reading.sensor_type === 'ambient')
                 const shaft = readings.filter((reading) => reading.sensor_type === 'internal_shaft')
+                const battery = batteryStatus(readings.find((reading) => reading.sensor_type === 'battery'))
                 return (
                   <article key={probe.id}>
-                    <h2>{probe.name}</h2>
+                    <div className="probe-header">
+                      <h2>{probe.name}</h2>
+                      {battery && (
+                        <span
+                          className={`battery-badge${battery.low ? ' battery-low' : ''}${battery.stale ? ' battery-stale' : ''}`}
+                          aria-label={battery.label}
+                          title={battery.label}
+                        >
+                          <BatteryIcon percent={battery.percent} />
+                          <span>{battery.text}</span>
+                        </span>
+                      )}
+                    </div>
                     <dl>
                       <div className="core"><dt>Food core</dt><dd>{temperature(core, unit)}</dd></div>
                       <div><dt>Ambient</dt><dd>{temperature(ambient, unit)}</dd></div>
@@ -162,6 +188,10 @@ function App() {
             <p className="timestamp">
               Last sample <time dateTime={snapshot.observed_at}>{new Date(snapshot.observed_at).toLocaleTimeString()}</time>
             </p>
+            {access === 'owner' && snapshot.probes.length > 0 && (
+              <ProbeSettings probes={snapshot.probes} onSaved={(probes) => setState((current) =>
+                current.status === 'ready' ? { ...current, snapshot: { ...current.snapshot, probes } } : current)} />
+            )}
           </>
         )}
       </section>
@@ -172,9 +202,10 @@ function App() {
       )}
       {access === 'viewer' && <PublicCook snapshot={snapshot} unit={unit} />}
       {access === 'owner' && <>
-        <CookSessions unit={unit} profiles={profiles} liveHistory={history} snapshot={snapshot} probeIds={snapshot?.probes.map((probe) => probe.id) ?? []} />
+        <CookSessions unit={unit} profiles={profiles} liveHistory={history} snapshot={snapshot}
+          probeIds={snapshot?.probes.map((probe) => probe.id) ?? []} probeNames={probeNames} />
         {profileError && <p role="alert">{profileError}</p>}
-        <EquipmentEditor probeIds={snapshot?.probes.map((probe) => probe.id) ?? []} profiles={profiles}
+        <EquipmentEditor probeIds={snapshot?.probes.map((probe) => probe.id) ?? []} probeNames={probeNames} profiles={profiles}
           onSaved={(profile) => setProfiles((current) => [profile, ...current.filter((item) => item.id !== profile.id)])} />
       </>}
     </main>
