@@ -345,7 +345,7 @@ test('computePredictionWindow spans furthest active ETA and formats durations cl
     targetTempC: 74, targetAmbientC: null, startedAtMs: startMs, currentCoreC: 60,
     etaMs: fitMs + 20 * 60_000, remainingMs: 20 * 60_000, elapsedMs: 20 * 60_000,
     steadyAmbientC: 120, effectiveShellCeilingC: 105, submergedShaftCount: 2,
-    thicknessEstimate: null, points: [], ambient: dummyAmbient,
+    thicknessEstimate: null, placementWarning: null, points: [], ambient: dummyAmbient,
   }
   const p2 = {
     ...p1, probeId: 'p2', probeName: 'P2',
@@ -867,4 +867,141 @@ test('estimates shortest-axis food thickness across thin/medium/thick PDE salmon
   )
   assert.equal(removedPred.state, 'removed')
   assert.equal(removedPred.thicknessEstimate, null)
+})
+
+test('predictAmbient adapts smoothly to slow evaporative boundary-layer climbs with sawtooth and ignores cooker target after pull', () => {
+  const startMs = Date.UTC(2026, 11, 14, 1, 25, 0)
+  const cookerTargetC = 135 // 275°F dial while moist salmon boundary layer climbs slowly toward ~113°C (235°F)
+  const samples: SamplePoint[] = []
+
+  for (let sec = 0; sec <= 50 * 60; sec += 15) {
+    const min = sec / 60
+    let tempC: number
+    if (min <= 43) {
+      // Slow evaporative boundary-layer ramp (tau = 14m) toward 113°C + ±0.9°C (1.6°F) oven thermostat sawtooth
+      const sawtooth = 0.9 * Math.sin((min * 2 * Math.PI) / 2.6)
+      tempC = 113 - (113 - 20) * Math.exp(-min / 14) + (min > 8 ? sawtooth : 0)
+    } else {
+      // Pulled out of oven onto kitchen counter -> cools rapidly toward 32°C
+      tempC = 32 + (110 - 32) * Math.exp(-(min - 43) / 3.5)
+    }
+    samples.push({ t: startMs + sec * 1000, v: tempC })
+  }
+
+  // 1. At t = 13m (5:38 PM case): forecast leaves "Now" without an artificial 10x upward kink to 275°F!
+  const t13 = startMs + 13 * 60_000
+  const pred13 = predictAmbient(
+    samples.filter((s) => s.t <= t13),
+    t13,
+    30 * 60_000,
+    { targetAmbientC: cookerTargetC, startedAtMs: startMs },
+  )
+  assert.equal(pred13.state, 'ramping')
+  assert.ok(pred13.currentC !== null && pred13.steadyStateC !== null)
+  // Initial forecast slope (steadyStateC - currentC) / tauMin should match actual ~2–4°C/min climb, NOT >10°C/min!
+  const initialForecastSlope13 = (pred13.steadyStateC - pred13.currentC) / (pred13.tauMs / 60_000)
+  assert.ok(
+    initialForecastSlope13 > 0.5 && initialForecastSlope13 < 5.5,
+    `expected smooth slope continuity at t=13m, got ${initialForecastSlope13.toFixed(2)}°C/min`,
+  )
+
+  // 2. At t = 29m (5:55 PM sawtooth case): must NOT bend downward below currentC while climbing!
+  const t29 = startMs + 29 * 60_000
+  const pred29 = predictAmbient(
+    samples.filter((s) => s.t <= t29),
+    t29,
+    30 * 60_000,
+    { targetAmbientC: cookerTargetC, startedAtMs: startMs },
+  )
+  assert.ok(pred29.currentC !== null && pred29.steadyStateC !== null)
+  assert.ok(
+    pred29.steadyStateC >= pred29.currentC,
+    `steadyStateC (${pred29.steadyStateC.toFixed(2)}°C) must not bend downward below currentC (${pred29.currentC.toFixed(2)}°C) during sawtooth climb`,
+  )
+
+  // 3. At t = 48m (resting on counter after oven pull): must project cooling, NOT blend 35% of 275°F!
+  const t48 = startMs + 48 * 60_000
+  const pred48 = predictAmbient(
+    samples.filter((s) => s.t <= t48),
+    t48,
+    30 * 60_000,
+    { targetAmbientC: cookerTargetC, startedAtMs: startMs },
+  )
+  assert.ok(
+    pred48.steadyStateC !== null && pred48.currentC !== null && pred48.steadyStateC < pred48.currentC,
+    `post-pull ambient should project downward cooling, got steadyStateC=${pred48.steadyStateC} vs current=${pred48.currentC}`,
+  )
+})
+
+test('detects past_center and shallow_insertion placement warnings without false alarms during centered cook or rest', () => {
+  const startMs = Date.UTC(2026, 11, 14, 2, 0, 0)
+  const startIso = new Date(startMs).toISOString()
+
+  // 1. Pushed too deep / tip touching hot pan: Shaft 1 (index 0) is +2.4°C warmer than Shaft 2 (index 1)
+  const pastCenterSnaps: Snapshot[] = []
+  for (let sec = 0; sec <= 10 * 60; sec += 10) {
+    const min = sec / 60
+    const tMs = startMs + sec * 1000
+    const s1 = 10 + min * 2.2 // true cold center is at Shaft 2!
+    const s0 = s1 + 2.4 // tip pushed past center toward hot pan
+    const s2 = s1 + 4.0
+    const s3 = s1 + 11.0
+    pastCenterSnaps.push({
+      source: 'ble',
+      device_id: 'ble-relay',
+      observed_at: new Date(tMs).toISOString(),
+      probes: [{ id: 'p1', name: 'Salmon' }],
+      readings: [
+        makeReading('p1', 'food_core', null, Number(s1.toFixed(2)), tMs),
+        makeReading('p1', 'ambient', null, 175, tMs),
+        makeReading('p1', 'internal_shaft', 0, Number(s0.toFixed(2)), tMs),
+        makeReading('p1', 'internal_shaft', 1, Number(s1.toFixed(2)), tMs),
+        makeReading('p1', 'internal_shaft', 2, Number(s2.toFixed(2)), tMs),
+        makeReading('p1', 'internal_shaft', 3, Number(s3.toFixed(2)), tMs),
+      ],
+    })
+  }
+  const pastCenterPred = predictProbe(
+    pastCenterSnaps,
+    { id: 'p1', name: 'Salmon', food_type: 'salmon', target_temp_c: 62.78, prediction_started_at: startIso },
+    startMs + 10 * 60_000,
+  )
+  assert.equal(pastCenterPred.placementWarning?.kind, 'past_center')
+
+  // 2. Shallow insertion: Shaft 2..4 all exposed near 175°C oven air (>65% from tip toward ambient)
+  const shallowSnaps: Snapshot[] = []
+  for (let sec = 0; sec <= 8 * 60; sec += 10) {
+    const min = sec / 60
+    const tMs = startMs + sec * 1000
+    const core = 12 + min * 2.8
+    shallowSnaps.push({
+      source: 'ble',
+      device_id: 'ble-relay',
+      observed_at: new Date(tMs).toISOString(),
+      probes: [{ id: 'p1', name: 'Steak' }],
+      readings: [
+        makeReading('p1', 'food_core', null, Number(core.toFixed(2)), tMs),
+        makeReading('p1', 'ambient', null, 185, tMs),
+        makeReading('p1', 'internal_shaft', 0, Number(core.toFixed(2)), tMs),
+        makeReading('p1', 'internal_shaft', 1, Number((core + 0.72 * (185 - core)).toFixed(2)), tMs),
+        makeReading('p1', 'internal_shaft', 2, 176, tMs),
+        makeReading('p1', 'internal_shaft', 3, 182, tMs),
+      ],
+    })
+  }
+  const shallowPred = predictProbe(
+    shallowSnaps,
+    { id: 'p1', name: 'Steak', food_type: 'steak', target_temp_c: 54.44, prediction_started_at: startIso },
+    startMs + 8 * 60_000,
+  )
+  assert.equal(shallowPred.placementWarning?.kind, 'shallow_insertion')
+
+  // 3. Normal centered cook produces zero placement warnings
+  const normalCook = simulateTwoNodeCook({ startMs, durationMin: 20, stepSec: 10 })
+  const normalPred = predictProbe(
+    normalCook.snapshots,
+    { id: 'p1', name: 'Roast', food_type: 'beef_roast', target_temp_c: 57.22, prediction_started_at: startIso },
+    startMs + 20 * 60_000,
+  )
+  assert.equal(normalPred.placementWarning, null)
 })

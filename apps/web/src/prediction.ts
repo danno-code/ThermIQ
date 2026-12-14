@@ -58,6 +58,12 @@ export type ThicknessEstimate = {
   basis: 'two_node' | 'one_node'
 }
 
+export type ProbePlacementWarning = {
+  kind: 'past_center' | 'shallow_insertion'
+  message: string
+  detail: string
+}
+
 export type ProbePrediction = {
   probeId: string
   probeName: string
@@ -76,6 +82,7 @@ export type ProbePrediction = {
   effectiveShellCeilingC: number | null
   submergedShaftCount: number
   thicknessEstimate: ThicknessEstimate | null
+  placementWarning: ProbePlacementWarning | null
   points: [number, number][]
   ambient: AmbientPrediction
 }
@@ -381,31 +388,63 @@ export function predictAmbient(
     }
   }
 
-  // Sensor-only steady vs ramping classification over last 5 minutes with monotonicity check.
-  const slopeWin = series.filter((s) => s.t >= latest.t - 5 * 60_000)
-  const activeSlopeSlice = slopeWin.length >= 3 ? slopeWin : series
-  const slope5m = theilSenSlopePerMin(activeSlopeSlice)
-  const netDelta5m = activeSlopeSlice[activeSlopeSlice.length - 1].v - activeSlopeSlice[0].v
-  let min5m = activeSlopeSlice[0].v
-  let max5m = activeSlopeSlice[0].v
-  for (const pt of activeSlopeSlice) {
-    if (pt.v < min5m) min5m = pt.v
-    if (pt.v > max5m) max5m = pt.v
+  // Sensor-only steady vs ramping classification using both 5m (fast ramp) and 10m (slow boundary-layer
+  // drift through oven thermostat cycling) windows.
+  const computeWindowStats = (winMs: number) => {
+    const win = series.filter((s) => s.t >= latest.t - winMs)
+    const slice = win.length >= 3 ? win : series
+    const slope = theilSenSlopePerMin(slice)
+    const netDelta = slice[slice.length - 1].v - slice[0].v
+    let lo = slice[0].v
+    let hi = slice[0].v
+    for (const pt of slice) {
+      if (pt.v < lo) lo = pt.v
+      if (pt.v > hi) hi = pt.v
+    }
+    const mono = Math.abs(netDelta) / Math.max(0.5, hi - lo)
+    const span = slice[slice.length - 1].t - slice[0].t
+    return { slice, slope, netDelta, mono, span }
   }
-  const monotonicity = Math.abs(netDelta5m) / Math.max(0.5, max5m - min5m)
 
-  const isRamping = Math.abs(slope5m) >= 0.5
+  const stats5m = computeWindowStats(5 * 60_000)
+  const stats10m = computeWindowStats(10 * 60_000)
+  const slope5m = stats5m.slope
+  const netDelta5m = stats5m.netDelta
+
+  // Compare mean of recent 5m half vs prior 5m half so periodic thermostat sine waves average to ~0
+  // while genuine slow boundary-layer climbs show a clear >= 2.2°C shift in window mean.
+  const prev5mSlice = series.filter((s) => s.t >= latest.t - 10 * 60_000 && s.t < latest.t - 5 * 60_000)
+  const recentMean5m = stats5m.slice.reduce((acc, p) => acc + p.v, 0) / Math.max(1, stats5m.slice.length)
+  const prevMean5m = prev5mSlice.length >= 3
+    ? prev5mSlice.reduce((acc, p) => acc + p.v, 0) / prev5mSlice.length
+    : recentMean5m
+  const halfWindowMeanShift = recentMean5m - prevMean5m
+
+  const isFastRamp = Math.abs(slope5m) >= 0.5
     && Math.abs(netDelta5m) >= 2.0
-    && monotonicity >= 0.65
+    && stats5m.mono >= 0.65
     && Math.sign(slope5m) === Math.sign(netDelta5m)
+
+  const isSlowBoundaryRamp = stats10m.span >= 7.5 * 60_000
+    && prev5mSlice.length >= 3
+    && Math.abs(halfWindowMeanShift) >= 2.2
+    && Math.abs(stats10m.slope) >= 0.25
+    && Math.abs(stats10m.netDelta) >= 3.2
+    && stats10m.mono >= 0.78
+    && Math.sign(stats10m.slope) === Math.sign(stats10m.netDelta)
+    && Math.sign(halfWindowMeanShift) === Math.sign(stats10m.netDelta)
+    && (Math.abs(slope5m) < 0.1 || Math.sign(slope5m) === Math.sign(stats10m.slope))
+
+  const isRamping = isFastRamp || isSlowBoundaryRamp
+  const activeRampSlope = isFastRamp ? slope5m : stats10m.slope
 
   let sensorState: 'steady' | 'ramping' = 'steady'
   let sensorSteadyC = currentC
   let sensorTauMs = 5 * 60_000
 
   if (!isRamping) {
-    const steadyWin = series.filter((s) => s.t >= latest.t - 10 * 60_000)
-    const halfLifeMs = 4 * 60_000
+    const steadyWin = series.filter((s) => s.t >= latest.t - 6 * 60_000)
+    const halfLifeMs = 2 * 60_000
     let wSum = 0
     let vSum = 0
     for (const pt of steadyWin) {
@@ -413,23 +452,32 @@ export function predictAmbient(
       wSum += w
       vSum += w * pt.v
     }
-    sensorSteadyC = wSum > 0 ? vSum / wSum : currentC
+    let avgC = wSum > 0 ? vSum / wSum : currentC
+    // Prevent trailing average from bending forecast backward against a consistent gentle drift.
+    if (Math.abs(netDelta5m) >= 1.2 && stats5m.mono >= 0.6) {
+      avgC = netDelta5m > 0 ? Math.max(avgC, currentC) : Math.min(avgC, currentC)
+    }
+    sensorSteadyC = avgC
     sensorTauMs = 5 * 60_000
     sensorState = 'steady'
   } else {
     sensorState = 'ramping'
-    const fitSlice = series.filter((s) => s.t >= latest.t - 10 * 60_000)
+    const fitWinMs = isFastRamp ? 10 * 60_000 : 16 * 60_000
+    const fitSlice = series.filter((s) => s.t >= latest.t - fitWinMs)
     const t0 = fitSlice[0].t
     const n = fitSlice.length
-    const rising = slope5m > 0
-    const minBound = rising ? currentC + 0.5 : Math.max(15, currentC - 100)
-    const maxBound = rising ? Math.min(290, currentC + 80) : currentC - 0.5
+    const rising = activeRampSlope > 0
+    const defaultUpper = validTargetAmb !== null && currentC < validTargetAmb
+      ? Math.min(290, validTargetAmb + 5)
+      : Math.min(290, currentC + 80)
+    const minBound = rising ? currentC + 0.5 : Math.max(15, currentC - 110)
+    const maxBound = rising ? Math.max(minBound + 1, defaultUpper) : currentC - 0.5
 
     let bestSse = Number.POSITIVE_INFINITY
     let bestTss: number | null = null
     let bestTauMin = 6
 
-    const tauCandidates = [1.5, 2.5, 4, 5.5, 7, 8, 10, 13, 17, 22, 30]
+    const tauCandidates = [1.0, 1.5, 2.5, 4, 5.5, 7, 8, 10, 13, 17, 22, 30, 40]
     for (const tauMin of tauCandidates) {
       let s00 = 0
       let s01 = 0
@@ -472,8 +520,10 @@ export function predictAmbient(
       sensorSteadyC = bestTss
       sensorTauMs = bestTauMin * 60_000
     } else {
-      sensorSteadyC = clamp(currentC + slope5m * 3, 15, 290)
-      sensorTauMs = 4 * 60_000
+      const lo = Math.min(minBound, maxBound)
+      const hi = Math.max(minBound, maxBound)
+      sensorSteadyC = clamp(currentC + activeRampSlope * 4, lo, hi)
+      sensorTauMs = 5 * 60_000
     }
   }
 
@@ -482,19 +532,44 @@ export function predictAmbient(
   let tauMs = sensorTauMs
 
   if (validTargetAmb !== null) {
-    // Check if probe is still pre-warmup (e.g., sitting near room temp during first 8m of cold-oven preheat).
-    const stillPreWarmup = elapsedMs < 8 * 60_000 && Math.abs(sensorSteadyC - validTargetAmb) > 45
-    if (sensorState === 'ramping' || stillPreWarmup) {
-      // Anchor strongly to user's cooker target while handle/chamber is ramping toward it.
-      const movingTowardTarget = Math.sign(validTargetAmb - currentC) === Math.sign(slope5m) || stillPreWarmup
-      const targetWeight = movingTowardTarget ? 0.88 : 0.35
+    // Check if probe is still pre-warmup (e.g., sitting near room temp during first 6m of cold-oven preheat).
+    const stillPreWarmup = elapsedMs < 6 * 60_000 && validTargetAmb - currentC > 45 && slope5m > -1.0
+    const activeSlope = sensorState === 'ramping' ? activeRampSlope : slope5m
+    const fallingAwayFromCooker = activeSlope <= -1.2 && validTargetAmb > currentC + 10
+
+    if (fallingAwayFromCooker) {
+      // Probe was pulled out of hot cooker (cooling toward room air): ignore cooker setpoint completely.
+      steadyStateC = sensorSteadyC
+      tauMs = sensorTauMs
+      state = sensorState
+    } else if (sensorState === 'ramping' || stillPreWarmup) {
+      const movingTowardTarget = Math.sign(validTargetAmb - currentC) === Math.sign(activeSlope) || stillPreWarmup
+      // Anchor strongly during initial 2.5m probe-handle warmup, then decay smoothly with elapsed cook time
+      // so true local evaporative boundary-layer / rack microclimate takes over by ~10-15 minutes.
+      const warmupDecay = Math.exp(-Math.max(0, elapsedMs - 2.5 * 60_000) / (4.5 * 60_000))
+      const targetWeight = movingTowardTarget ? 0.88 * warmupDecay : 0
       steadyStateC = targetWeight * validTargetAmb + (1 - targetWeight) * sensorSteadyC
-      tauMs = stillPreWarmup ? 4 * 60_000 : Math.min(sensorTauMs, 3.5 * 60_000)
-      state = Math.abs(steadyStateC - currentC) > 3 ? 'ramping' : 'steady'
+
+      if (stillPreWarmup && elapsedMs < 3 * 60_000) {
+        tauMs = 3.5 * 60_000
+      } else {
+        // Match initial forecast derivative (steadyStateC - currentC) / tau to recent slope so dashed
+        // curve leaves "Now" smoothly with zero upward kink.
+        const gap = steadyStateC - currentC
+        if (Math.abs(activeSlope) >= 0.2 && Math.sign(gap) === Math.sign(activeSlope)) {
+          const slopeMatchedTauMin = clamp(Math.abs(gap) / Math.abs(activeSlope), 2.5, 35)
+          tauMs = slopeMatchedTauMin * 60_000
+        } else {
+          tauMs = sensorTauMs
+        }
+      }
+      state = Math.abs(steadyStateC - currentC) > 2.0 ? 'ramping' : 'steady'
     } else {
-      // Probe ambient has flattened out: hand off exponentially to the probe's own measured local ambient!
+      // Probe ambient has flattened out: hand off exponentially by both steady duration and elapsed time.
       const steadyDurationMs = measureContiguousSteadyMs(series, sensorSteadyC)
-      const targetWeight = Math.exp(-steadyDurationMs / AMBIENT_HANDOFF_TAU_MS)
+      const steadyDecay = Math.exp(-steadyDurationMs / AMBIENT_HANDOFF_TAU_MS)
+      const elapsedDecay = Math.exp(-Math.max(0, elapsedMs - 2.5 * 60_000) / (4.5 * 60_000))
+      const targetWeight = Math.min(steadyDecay, elapsedDecay)
       steadyStateC = targetWeight * validTargetAmb + (1 - targetWeight) * sensorSteadyC
       tauMs = 5 * 60_000
       state = 'steady'
@@ -631,7 +706,14 @@ function fitTwoNodeParams(
 
   let betaStartIdx = 1
   if (coreRiseC >= 1.0) {
-    const activeIdx = coreSmooth.findIndex((v) => v !== null && v >= initialMinCoreC + 0.3)
+    // Skip initial S-curve inflection / near-freezing (<4.5°C) thermal toe once core has warmed past it.
+    const latestCoreVal = coreSmooth.filter((v): v is number => v !== null).at(-1) ?? initialMinCoreC
+    const thawFloorC = initialMinCoreC <= 2.5 && latestCoreVal >= 8.0 ? 5.0 : initialMinCoreC + 0.3
+    const toeThresholdC = Math.max(
+      thawFloorC,
+      initialMinCoreC + Math.min(2.5, Math.max(0.3, 0.18 * coreRiseC)),
+    )
+    const activeIdx = coreSmooth.findIndex((v) => v !== null && v >= toeThresholdC)
     if (activeIdx > 1 && n - activeIdx >= 5) {
       betaStartIdx = activeIdx
     }
@@ -918,10 +1000,103 @@ const THICKNESS_SHAPE_PARAMS: Record<
 }
 
 /**
- * Estimate shortest-axis food thickness (or minor diameter) from unregularized post-inflection
- * thermal relaxation rates on the active heating curve [startedAtMs, peakCoreTs].
- * Truncating at peakCoreTs preserves the estimate cleanly after target is reached and during resting.
+ * Scale convective+radiative surface film resistance with oven ambient temperature:
+ * calibrated baseline (scale = 1.0) is ~195°C (385–400°F); gentler 105–135°C (225–275°F) bakes
+ * have ~1.7x lower radiative + natural-convection h_eff and correspondingly thicker air-film resistance.
  */
+function effectiveSurfaceFilmMm(baseFilmMm: number, ambSteadyC: number): number {
+  const scale = clamp((195 / Math.max(85, ambSteadyC)) ** 0.95, 0.85, 1.85)
+  return baseFilmMm * scale
+}
+
+/**
+ * Detect single-probe placement issues during active in-cooker heating using the 4 CQ60 shaft sensors:
+ * - 'past_center': Shaft 1 (tip, index 0) is sustainedly warmer than inner Shaft 2/3, meaning the tip
+ *   passed the thermal center toward the far crust or hot pan.
+ * - 'shallow_insertion': Multi-sensor shaft is present, but Shaft 2 (index 1, ~28mm from tip) is tracking
+ *   near oven air (>58% toward ambient) with <=1 submerged shaft sensor.
+ */
+function detectPlacementWarning(
+  snapshots: Snapshot[],
+  probeId: string,
+  startedAtMs: number,
+  fitTimeMs: number,
+  currentCoreC: number,
+  coreRiseC: number,
+  ambientSamples: SamplePoint[],
+  profile: FoodProfile,
+): ProbePlacementWarning | null {
+  const elapsedMs = fitTimeMs - startedAtMs
+  if (elapsedMs < 3 * 60_000 || coreRiseC < 3.0 || ambientSamples.length < 4) return null
+
+  const latestAmb = ambientSamples[ambientSamples.length - 1]
+  if (fitTimeMs - latestAmb.t > PREDICTION_STALE_LIMIT_MS) return null
+  let maxAmb = ambientSamples[0].v
+  for (const s of ambientSamples) {
+    if (s.v > maxAmb) maxAmb = s.v
+  }
+  // Only evaluate during active heating inside a hot cooker (never during post-pull counter resting!).
+  if (latestAmb.v <= currentCoreC + 18 || (maxAmb > currentCoreC + 30 && latestAmb.v < maxAmb - 20)) {
+    return null
+  }
+
+  const winStart = Math.max(startedAtMs, fitTimeMs - 2 * 60_000)
+  const coreRecent = extractChannelSeries(snapshots, probeId, 'food_core', winStart)
+  if (coreRecent.length < 4 || theilSenSlopePerMin(coreRecent) < 0.15) return null
+
+  const shaftSeries = [0, 1, 2, 3].map((idx) => (
+    extractChannelSeries(snapshots, probeId, 'internal_shaft', winStart, idx)
+  ))
+  if (shaftSeries[0].length < 4 || shaftSeries[1].length < 4) return null
+
+  const sampleTimes = shaftSeries[0].slice(-8).map((pt) => pt.t)
+  const maxGap = BLE_STALE_GAP_MS * 3
+  const tipExcesses: number[] = []
+  const s1Ratios: number[] = []
+
+  for (const t of sampleTimes) {
+    const s0 = interpolateAt(shaftSeries[0], t, maxGap)
+    const s1 = interpolateAt(shaftSeries[1], t, maxGap)
+    const s2 = shaftSeries[2].length >= 3 ? interpolateAt(shaftSeries[2], t, maxGap) : null
+    const amb = interpolateAt(ambientSamples, t, maxGap) ?? latestAmb.v
+    if (s0 === null || s1 === null) continue
+
+    const s2Submerged = s2 !== null && amb - currentCoreC > 10
+      && (s2 - currentCoreC) / (amb - currentCoreC) <= profile.maxSubmergedRatio
+    const coldestMid = s2Submerged && s2 !== null ? Math.min(s1, s2) : s1
+    tipExcesses.push(s0 - coldestMid)
+
+    if (amb - s0 > 20) {
+      s1Ratios.push((s1 - s0) / (amb - s0))
+    }
+  }
+
+  if (tipExcesses.length >= 4) {
+    const medExcess = median(tipExcesses)
+    const positiveCount = tipExcesses.filter((d) => d >= 1.0).length
+    if (medExcess >= 1.5 && positiveCount >= Math.ceil(tipExcesses.length * 0.75)) {
+      return {
+        kind: 'past_center',
+        message: 'Tip past center — pull probe back slightly',
+        detail: `Shaft 1 (tip) is ${celsiusToDisplay(medExcess, 'C')}°C warmer than mid-shaft during heating, indicating the tip passed the coldest center toward the far edge or pan.`,
+      }
+    }
+  }
+
+  const hasOuterShafts = shaftSeries[2].length >= 4 || shaftSeries[3].length >= 4
+  if (hasOuterShafts && s1Ratios.length >= 4) {
+    const medS1Ratio = median(s1Ratios)
+    if (medS1Ratio > Math.max(0.62, profile.maxSubmergedRatio - 0.05)) {
+      return {
+        kind: 'shallow_insertion',
+        message: 'Shallow insertion — push probe deeper',
+        detail: 'Shaft 2 (~28 mm from tip) is tracking close to cooker ambient temperature, indicating most of the probe shaft is exposed.',
+      }
+    }
+  }
+
+  return null
+}
 function estimateFoodThickness(
   snapshots: Snapshot[],
   probeId: string,
@@ -952,7 +1127,7 @@ function estimateFoodThickness(
       const ambAtSample = interpolateAt(allAmbSinceStart, sample.t, BLE_STALE_GAP_MS * 4)
       if (ambAtSample !== null) {
         if (ambAtSample > maxAmbSeen) maxAmbSeen = ambAtSample
-        const plungedFromCooker = maxAmbSeen > sample.v + 30 && ambAtSample < maxAmbSeen - 25
+        const plungedFromCooker = maxAmbSeen > sample.v + 25 && ambAtSample < maxAmbSeen - 12
         if (ambAtSample <= sample.v + 8 || plungedFromCooker) {
           const inEarlyPreheat = sample.t - startedAtMs < 3 * 60_000
             && targetAmbientC !== null
@@ -995,7 +1170,11 @@ function estimateFoodThickness(
     targetAmbientC,
     startedAtMs,
   })
-  const ambSteadyC = heatingAmb.steadyStateC
+  const recentInHeatAmb = heatingAmbSamples.slice(-Math.min(12, heatingAmbSamples.length)).map((s) => s.v)
+  const observedAmbC = recentInHeatAmb.length > 0 ? median(recentInHeatAmb) : null
+  const ambSteadyC = heatingAmb.steadyStateC !== null && observedAmbC !== null
+    ? Math.max(heatingAmb.steadyStateC, observedAmbC)
+    : (heatingAmb.steadyStateC ?? observedAmbC)
   if (ambSteadyC === null || ambSteadyC <= peakVal + 2) return null
 
   const minStepMs = profile.minSpanMs <= 90_000 ? 5_000 : 10_000
@@ -1036,6 +1215,7 @@ function estimateFoodThickness(
   const phaseFn = profile.phaseFactor
   const earlyModeBoost = 1 + 1.2 / (riseC + 2.5)
   const shapeParams = THICKNESS_SHAPE_PARAMS[profile.geometryShape]
+  const filmMm = effectiveSurfaceFilmMm(shapeParams.filmMm, ambSteadyC)
   const alpha = profile.thermalDiffusivityMm2PerMin
 
   const confidenceFor = (basis: 'two_node' | 'one_node'): ThicknessConfidence => {
@@ -1092,7 +1272,7 @@ function estimateFoodThickness(
       const ksObs = ksNum / ksDen
       if (betaObs > 0.0005 && ksObs > 0.0005) {
         const lam2 = (betaObs * ksObs) / (betaObs + ksObs)
-        const rawMm = shapeParams.g2 * Math.sqrt(alpha / lam2) - shapeParams.filmMm
+        const rawMm = shapeParams.g2 * Math.sqrt(alpha / lam2) - filmMm
         return {
           thicknessMm: Number(clamp(rawMm, THICKNESS_MIN_MM, THICKNESS_MAX_MM).toFixed(1)),
           confidence: confidenceFor('two_node'),
@@ -1127,7 +1307,7 @@ function estimateFoodThickness(
   if (k1Pairs >= 3 && k1Den > 1e-6) {
     const k1Obs = (k1Num / k1Den) * earlyModeBoost
     if (k1Obs > 0.0004) {
-      const rawMm = shapeParams.g1 * Math.sqrt(alpha / k1Obs) - shapeParams.filmMm
+      const rawMm = shapeParams.g1 * Math.sqrt(alpha / k1Obs) - filmMm
       return {
         thicknessMm: Number(clamp(rawMm, THICKNESS_MIN_MM, THICKNESS_MAX_MM).toFixed(1)),
         confidence: confidenceFor('one_node'),
@@ -1200,6 +1380,7 @@ export function predictProbe(
     effectiveShellCeilingC: null,
     submergedShaftCount: 0,
     thicknessEstimate: null,
+    placementWarning: null,
     points: [],
     ambient,
   }
@@ -1216,6 +1397,12 @@ export function predictProbe(
     return { ...base, state: targetTempC === null ? 'disabled' : 'removed' }
   }
 
+  const initialSliceAll = allCoreSinceStart.slice(0, Math.min(8, allCoreSinceStart.length))
+  const initialMinAllC = allCoreSinceStart.length > 0
+    ? Math.min(...initialSliceAll.map((s) => s.v))
+    : currentCoreC
+  const totalCoreRiseC = currentCoreC - initialMinAllC
+
   const thicknessEstimate = estimateFoodThickness(
     snapshots,
     probe.id,
@@ -1224,9 +1411,20 @@ export function predictProbe(
     targetAmbientC,
     profile,
   )
+  const placementWarning = detectPlacementWarning(
+    snapshots,
+    probe.id,
+    startedAtMs,
+    fitTimeMs,
+    currentCoreC,
+    totalCoreRiseC,
+    ambientSamples,
+    profile,
+  )
   const baseWithThickness: Omit<ProbePrediction, 'state'> = {
     ...base,
     thicknessEstimate,
+    placementWarning,
     submergedShaftCount: thicknessEstimate?.submergedShaftCount ?? 0,
   }
 
@@ -1263,7 +1461,11 @@ export function predictProbe(
   const initialMinCoreC = Math.min(...initialSlice.map((s) => s.v))
   const coreRiseC = currentCoreC - initialMinCoreC
   const elapsedMs = Math.max(0, fitTimeMs - startedAtMs)
-  if (elapsedMs < profile.warmupMaxMs && coreRiseC < profile.warmupMinCoreRiseC) {
+  // Super-chilled / partially frozen cores (<= 2.5°C / 36.5°F) require >= 2.5°C rise to clear ice-crystal thermal lag.
+  const requiredWarmupRiseC = initialMinCoreC <= 2.5
+    ? Math.max(2.5, profile.warmupMinCoreRiseC)
+    : profile.warmupMinCoreRiseC
+  if (elapsedMs < profile.warmupMaxMs && coreRiseC < requiredWarmupRiseC) {
     return { ...baseWithThickness, state: 'warming_up' }
   }
 

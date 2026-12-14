@@ -122,19 +122,19 @@ export const FOOD_PROFILES: readonly FoodProfile[] = [
     id: 'salmon',
     label: 'Salmon',
     category: 'Seafood',
-    calibrationStatus: 'literature_starter',
-    defaultTargetC: 51.67, // 125.0°F (medium / flaky culinary preset)
-    thermalDiffusivityMm2PerMin: 8.5, // ~1.41 x 10^-7 m^2/s
+    calibrationStatus: 'calibrated',
+    defaultTargetC: 51.67, // 125.0°F (medium / flaky culinary preset; empirically calibrated on CQ60 King Salmon cook)
+    thermalDiffusivityMm2PerMin: 8.0, // ~1.33 x 10^-7 m^2/s (accounts for salmon lipid content)
     geometryShape: 'slab',
     minSpanMs: 75 * 1000,
-    warmupMaxMs: 5 * 60 * 1000,
-    warmupMinCoreRiseC: 0.8,
-    decayBoundsMs: [2 * 60 * 1000, 4 * 60 * 1000],
-    maxSubmergedRatio: 0.65,
+    warmupMaxMs: 6 * 60 * 1000,
+    warmupMinCoreRiseC: 1.0,
+    decayBoundsMs: [2 * 60 * 1000, 4.5 * 60 * 1000],
+    maxSubmergedRatio: 0.68,
     wetCeilingBaseC: 88,
     wetCeilingSlope: 0.08,
-    betaPrior: { value: 0.16, weight: 450 },
-    kShellPrior: { value: 0.085, weight: 450 },
+    betaPrior: { value: 0.174, weight: 650 },
+    kShellPrior: { value: 0.065, weight: 350 },
     phaseFactor: fishProteinFactor,
   },
   {

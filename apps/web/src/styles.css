@@ -69,6 +69,7 @@ dl .core { display: block; margin-bottom: 20px; }
 .probe-thickness-value { color: #f2f5f8; font-weight: 600; font-variant-numeric: tabular-nums; }
 .probe-thickness-value.confidence-low { color: #b1bfcd; font-weight: 500; }
 .probe-thickness-pending { color: #9fb0c0; font-size: 0.84rem; }
+.probe-placement-warning { margin: 0; padding: 5px 8px; border: 1px solid #b57a45; border-radius: 6px; background: rgba(217, 138, 67, 0.14); color: #ffd9ad; font-size: 0.82rem; line-height: 1.35; }
 .prediction-eta { margin: 0; font-size: 0.88rem; color: #b1bfcd; font-variant-numeric: tabular-nums; }
 .prediction-eta-active { color: #67ddc7; font-weight: 600; }
 .prediction-eta-reached { color: #9ff4e3; font-weight: 600; }

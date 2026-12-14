@@ -177,6 +177,7 @@ export default function ProbePredictionControl({
         : 'prediction-eta'
 
   const thickness = prediction?.thicknessEstimate ?? null
+  const placementWarning = hasStarted ? (prediction?.placementWarning ?? null) : null
   const showThicknessRow = hasStarted
     && prediction?.state !== 'removed'
     && prediction?.state !== 'unavailable'
@@ -349,6 +350,13 @@ export default function ProbePredictionControl({
           <span className="probe-heat-status">Not on heat</span>
         )}
       </div>
+
+      {placementWarning && (
+        <p className="probe-placement-warning" role="status" title={placementWarning.detail}>
+          <span aria-hidden="true">⚠ </span>
+          {placementWarning.message}
+        </p>
+      )}
 
       {showThicknessRow && (
         <div className="probe-thickness-row" title={thicknessTooltip}>

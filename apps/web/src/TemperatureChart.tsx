@@ -423,7 +423,7 @@ export default function TemperatureChart({
           trigger: 'axis',
           formatter: (params: unknown) => formatPredictionTooltip(params, predictionLiveNowMs, unit),
         },
-        legend: { data: activeProbes.map((p) => p.name), textStyle: { color: '#d1dbe4' } },
+        legend: { top: 6, data: activeProbes.map((p) => p.name), textStyle: { color: '#d1dbe4' } },
         grid: { left: 60, right: 26, top: 52, bottom: 34 },
         xAxis: {
           type: 'time',
@@ -480,7 +480,7 @@ export default function TemperatureChart({
         trigger: 'axis',
         formatter: (params: unknown) => formatScrollTooltip(params, scrollAnchorMs, unit),
       } : { trigger: 'axis' },
-      legend: { data: activeProbes.map((p) => p.name), textStyle: { color: '#d1dbe4' } },
+      legend: { top: 6, data: activeProbes.map((p) => p.name), textStyle: { color: '#d1dbe4' } },
       grid: { left: 60, right: 22, top: 52, bottom: 34 },
       xAxis: isScroll ? {
         type: 'value',
