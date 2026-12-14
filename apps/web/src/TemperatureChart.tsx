@@ -6,13 +6,14 @@ import {
 import { init, use, type EChartsType } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import {
-  HISTORY_WINDOWS, formatHistorySpan, mergeHistoryWindow, type HistoryWindowId,
+  HISTORY_WINDOWS, buildProbeSeriesData, formatHistorySpan, mergeHistoryWindow,
+  type HistoryChannel, type HistoryWindowId,
 } from './history.ts'
 import type { Snapshot, Unit } from './telemetry.ts'
 
 use([AriaComponent, GridComponent, LegendComponent, MarkLineComponent, LineChart, TooltipComponent, CanvasRenderer])
 
-type Channel = 'food_core' | 'ambient'
+type Channel = HistoryChannel
 const colors = ['#67ddc7', '#8eb9ff', '#e5a2f5', '#ffbe76']
 
 type Timeline = { start: number; end: number; playhead: number; events: { time: number; label: string }[] }
@@ -106,24 +107,8 @@ export default function TemperatureChart({ history, unit, saved = false, timelin
         ],
       } : undefined,
       showSymbol: visibleHistory.length < 3,
-      data: visibleHistory.flatMap((snapshot, index) => {
-        const timestamp = Date.parse(snapshot.observed_at)
-        const reading = snapshot.readings.find((entry) => (
-          entry.probe_id === probe.id && entry.sensor_type === channel && entry.quality === 'valid'
-        ))
-        const raw = reading?.temperature_c
-        const value = raw == null ? null : Number((unit === 'F' ? raw * 9 / 5 + 32 : raw).toFixed(1))
-        const previous = visibleHistory[index - 1]
-        if (previous) {
-          const previousTs = Date.parse(previous.observed_at)
-          const cadence = !saved && previousTs < recentCutoff ? 30000 : 2000
-          const serverGap = !saved ? serverHistory.bucketSeconds * 1000 * 3 : 6000
-          const gapLimit = saved ? 6000 : Math.max(6000, serverGap, cadence * stride * 3)
-          if (timestamp - previousTs > gapLimit) {
-            return [[timestamp - 1, null], [timestamp, value]]
-          }
-        }
-        return [[timestamp, value]]
+      data: buildProbeSeriesData(visibleHistory, probe.id, channel, unit, {
+        saved, recentCutoff, stride, bucketSeconds: serverHistory.bucketSeconds,
       }),
     }))
     chart.current?.setOption({
