@@ -28,16 +28,19 @@ export type HistoryChannel = 'food_core' | 'ambient'
 export function buildProbeSeriesData(
   snapshots: Snapshot[],
   probeId: string,
-  channel: HistoryChannel,
+  channel: HistoryChannel | 'internal_shaft',
   unit: 'C' | 'F',
   options: {
     saved?: boolean
     recentCutoff?: number
     stride?: number
     bucketSeconds?: number
+    sensorIndex?: number | null
   } = {},
 ): [number, number | null][] {
-  const { saved = false, recentCutoff = 0, stride = 1, bucketSeconds = 2 } = options
+  const {
+    saved = false, recentCutoff = 0, stride = 1, bucketSeconds = 2, sensorIndex = null,
+  } = options
   const points: [number, number | null][] = []
   let lastValidTs: number | undefined
   let hasBreak = false
@@ -45,7 +48,9 @@ export function buildProbeSeriesData(
   for (const snapshot of snapshots) {
     const snapshotTs = Date.parse(snapshot.observed_at)
     const reading = snapshot.readings.find((entry) => (
-      entry.probe_id === probeId && entry.sensor_type === channel
+      entry.probe_id === probeId
+      && entry.sensor_type === channel
+      && (sensorIndex === null || entry.sensor_index === sensorIndex)
     ))
     if (!reading) continue
 

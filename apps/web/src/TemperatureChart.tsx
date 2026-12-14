@@ -19,7 +19,7 @@ import type { Snapshot, Unit } from './telemetry.ts'
 
 use([AriaComponent, GridComponent, LegendComponent, MarkLineComponent, LineChart, TooltipComponent, CanvasRenderer])
 
-type Channel = HistoryChannel
+type Channel = HistoryChannel | `profile:${string}`
 type ChartMode = 'standard' | 'scroll' | 'prediction'
 type TooltipItem = {
   axisValue?: number | string
@@ -37,6 +37,14 @@ type PredictionFit = {
 }
 
 const colors = ['#67ddc7', '#8eb9ff', '#e5a2f5', '#ffbe76']
+const PROFILE_DEPTH_SERIES = [
+  { key: 'core', label: 'Food core', sensorType: 'food_core' as const, sensorIndex: null, color: '#ffbf85', width: 2.5 },
+  { key: 's0', label: 'Shaft 1 (tip)', sensorType: 'internal_shaft' as const, sensorIndex: 0, color: '#67ddc7', width: 1.8 },
+  { key: 's1', label: 'Shaft 2', sensorType: 'internal_shaft' as const, sensorIndex: 1, color: '#8eb9ff', width: 1.8 },
+  { key: 's2', label: 'Shaft 3', sensorType: 'internal_shaft' as const, sensorIndex: 2, color: '#c3a6ff', width: 1.8 },
+  { key: 's3', label: 'Shaft 4 (outer)', sensorType: 'internal_shaft' as const, sensorIndex: 3, color: '#e5a2f5', width: 1.8 },
+  { key: 'amb', label: 'Ambient', sensorType: 'ambient' as const, sensorIndex: null, color: '#9fb0c0', width: 1.6 },
+] as const
 const PREDICTION_HISTORY_WINDOW_MS = 4 * 60 * 60 * 1000
 
 function escapeHtml(value: string): string {
@@ -135,22 +143,28 @@ export default function TemperatureChart({
   const feedKey = latestFeed ? `${latestFeed.source}:${latestFeed.device_id}` : ''
   const probes = latestFeed?.probes ?? []
 
+  const profileProbeId = channel.startsWith('profile:') ? channel.slice('profile:'.length) : null
+  const activeProfileProbe = profileProbeId ? (probes.find((p) => p.id === profileProbeId) ?? null) : null
+  const effectiveChannel: Channel = profileProbeId && !activeProfileProbe ? 'food_core' : channel
+  const isShaftProfile = activeProfileProbe !== null
+
   const nowMs = Date.now()
   const hasActiveTargets = probes.some(
     (probe) => probe.prediction_started_at != null || probe.target_temp_c != null,
   )
-  const needsPredictions = !saved && (effectiveMode === 'prediction' || hasActiveTargets)
-  const predictionHistorySeconds = needsPredictions ? computePredictionHistorySeconds(probes, nowMs) : 0
+  const shouldRunPredictions = !saved && probes.length > 0
+  const needsShaftHistory = !saved && (effectiveMode === 'prediction' || hasActiveTargets || isShaftProfile)
+  const predictionHistorySeconds = needsShaftHistory ? computePredictionHistorySeconds(probes, nowMs) : 0
   const fetchWindowSeconds = effectiveMode === 'prediction'
     ? predictionHistorySeconds
-    : needsPredictions
+    : needsShaftHistory
       ? Math.max(Math.round(selectedWindow.ms / 1000), predictionHistorySeconds)
       : Math.round(selectedWindow.ms / 1000)
 
   useEffect(() => {
     if (saved) return
     const controller = new AbortController()
-    const shaftParam = needsPredictions ? '&include_shaft=true' : ''
+    const shaftParam = needsShaftHistory ? '&include_shaft=true' : ''
     fetch(`/api/v1/telemetry/history?window_seconds=${fetchWindowSeconds}${shaftParam}`, {
       cache: 'no-store', signal: controller.signal,
     })
@@ -166,7 +180,7 @@ export default function TemperatureChart({
       })
       .catch(() => {})
     return () => controller.abort()
-  }, [feedKey, fetchWindowSeconds, needsPredictions, saved])
+  }, [feedKey, fetchWindowSeconds, needsShaftHistory, saved])
 
   const activeMergeMs = effectiveMode === 'prediction'
     ? Math.max(predictionHistorySeconds * 1000, PREDICTION_HISTORY_WINDOW_MS)
@@ -182,7 +196,7 @@ export default function TemperatureChart({
     )
 
   const predictionSourceHistory = useMemo(() => {
-    if (!needsPredictions) return []
+    if (!shouldRunPredictions) return []
     if (effectiveMode === 'prediction') return visibleHistory
     return mergeHistoryWindow(
       serverHistory.snapshots,
@@ -191,17 +205,17 @@ export default function TemperatureChart({
       nowMs,
       900,
     ).snapshots
-  }, [effectiveMode, history, needsPredictions, nowMs, serverHistory.snapshots, visibleHistory])
+  }, [effectiveMode, history, nowMs, serverHistory.snapshots, shouldRunPredictions, visibleHistory])
 
   const predictionConfigKey = useMemo(() => (
     `${feedKey}|${probes.map((p) => (
-      `${p.id}:${p.name}:${p.food_type ?? ''}:${p.target_temp_c ?? ''}:${p.target_ambient_c ?? ''}:${p.prediction_started_at ?? ''}`
+      `${p.id}:${p.name}:${p.food_type ?? ''}:${p.target_temp_c ?? ''}:${p.target_ambient_c ?? ''}:${p.known_thickness_mm ?? ''}:${p.prediction_started_at ?? ''}`
     )).join(',')}`
   ), [feedKey, probes])
 
   // Re-fit predictions every 30 seconds, or immediately on config / mode / backfill change.
   useEffect(() => {
-    if (!needsPredictions) {
+    if (!shouldRunPredictions) {
       if (predictionFit !== null) {
         setPredictionFit(null)
         onPredictionsChange?.({})
@@ -232,7 +246,6 @@ export default function TemperatureChart({
       onPredictionsChange(Object.fromEntries(predictions.map((p) => [p.probeId, p])))
     }
   }, [
-    needsPredictions,
     nowMs,
     onPredictionsChange,
     predictionConfigKey,
@@ -240,10 +253,19 @@ export default function TemperatureChart({
     predictionSourceHistory,
     probes,
     serverHistory.version,
+    shouldRunPredictions,
   ])
 
   const validTimestamps = visibleHistory.flatMap((snapshot) => (
-    snapshot.readings.some((entry) => entry.sensor_type === channel && entry.quality === 'valid')
+    snapshot.readings.some((entry) => (
+      entry.quality === 'valid' && (
+        isShaftProfile
+          ? entry.probe_id === activeProfileProbe.id && (
+            entry.sensor_type === 'food_core' || entry.sensor_type === 'internal_shaft' || entry.sensor_type === 'ambient'
+          )
+          : entry.sensor_type === effectiveChannel
+      )
+    ))
       ? [Date.parse(snapshot.observed_at)]
       : []
   ))
@@ -313,86 +335,97 @@ export default function TemperatureChart({
       )]
 
       const series: LineSeriesOption[] = []
-      activeProbes.forEach((probe, index) => {
-        const color = colors[index % colors.length]
-        const pred = predictionsByProbe.get(probe.id)
-        const actualAll = buildProbeSeriesData(visibleHistory, probe.id, channel, unit, {
-          saved: false, recentCutoff, stride, bucketSeconds: serverHistory.bucketSeconds,
-        })
-        const actual = actualAll.filter(([ts]) => ts >= predWindow.startMs)
+      let legendNames: string[] = []
 
-        const markLineData: Record<string, unknown>[] = []
-        if (index === 0) {
-          markLineData.push({
-            xAxis: predictionLiveNowMs,
-            name: 'Now',
-            lineStyle: { color: '#9fb0c0', type: 'solid', width: 1 },
-            label: { show: true, formatter: 'Now', color: '#c0cbd6', position: 'insideEndTop' },
-          })
-          for (const startTs of heatStartMarkers) {
-            markLineData.push({
-              xAxis: startTs,
-              name: 'On heat',
-              lineStyle: { color: '#ffbe76', type: 'dotted', width: 1 },
-              label: { show: true, formatter: 'On heat', color: '#ffbe76', position: 'insideStartTop' },
-            })
-          }
-        }
-        if (
-          channel === 'food_core'
-          && probe.target_temp_c != null
-          && Number.isFinite(probe.target_temp_c)
-          && pred
-          && pred.state !== 'disabled'
-          && pred.state !== 'not_started'
-          && pred.state !== 'removed'
-        ) {
-          const targetDisplay = celsiusToDisplay(probe.target_temp_c, unit)
-          markLineData.push({
-            yAxis: targetDisplay,
-            name: `${probe.name} target`,
-            lineStyle: { color, type: 'dotted', width: 1, opacity: 0.7 },
-            label: {
-              show: true,
-              formatter: `${targetDisplay}°${unit}`,
-              color,
-              position: 'insideEndTop',
+      if (isShaftProfile && activeProfileProbe) {
+        const pred = predictionsByProbe.get(activeProfileProbe.id)
+        legendNames = PROFILE_DEPTH_SERIES.map((d) => d.label)
+
+        PROFILE_DEPTH_SERIES.forEach((depth, idx) => {
+          const actualAll = buildProbeSeriesData(
+            visibleHistory,
+            activeProfileProbe.id,
+            depth.sensorType,
+            unit,
+            {
+              saved: false,
+              recentCutoff,
+              stride,
+              bucketSeconds: serverHistory.bucketSeconds,
+              sensorIndex: depth.sensorIndex,
             },
-          })
-        }
+          )
+          const actual = actualAll.filter(([ts]) => ts >= predWindow.startMs)
+          const markLineData: Record<string, unknown>[] = []
+          if (idx === 0) {
+            markLineData.push({
+              xAxis: predictionLiveNowMs,
+              name: 'Now',
+              lineStyle: { color: '#9fb0c0', type: 'solid', width: 1 },
+              label: { show: true, formatter: 'Now', color: '#c0cbd6', position: 'insideEndTop' },
+            })
+            for (const startTs of heatStartMarkers) {
+              markLineData.push({
+                xAxis: startTs,
+                name: 'On heat',
+                lineStyle: { color: '#ffbe76', type: 'dotted', width: 1 },
+                label: { show: true, formatter: 'On heat', color: '#ffbe76', position: 'insideStartTop' },
+              })
+            }
+            if (
+              activeProfileProbe.target_temp_c != null
+              && Number.isFinite(activeProfileProbe.target_temp_c)
+              && pred
+              && pred.state !== 'disabled'
+              && pred.state !== 'not_started'
+              && pred.state !== 'removed'
+            ) {
+              const targetDisplay = celsiusToDisplay(activeProfileProbe.target_temp_c, unit)
+              markLineData.push({
+                yAxis: targetDisplay,
+                name: `${activeProfileProbe.name} target`,
+                lineStyle: { color: depth.color, type: 'dotted', width: 1, opacity: 0.75 },
+                label: {
+                  show: true,
+                  formatter: `${targetDisplay}°${unit}`,
+                  color: depth.color,
+                  position: 'insideEndTop',
+                },
+              })
+            }
+          }
 
-        series.push({
-          id: probe.id,
-          name: probe.name,
-          type: 'line',
-          animation: false,
-          itemStyle: { color },
-          lineStyle: { color, width: 2 },
-          showSymbol: actual.length < 3,
-          markLine: markLineData.length > 0 ? {
-            symbol: 'none',
-            silent: true,
+          series.push({
+            id: `${activeProfileProbe.id}:${depth.key}`,
+            name: depth.label,
+            type: 'line',
             animation: false,
-            data: markLineData as never,
-          } : undefined,
-          data: actual,
+            itemStyle: { color: depth.color },
+            lineStyle: { color: depth.color, width: depth.width },
+            showSymbol: actual.length < 3,
+            markLine: markLineData.length > 0 ? {
+              symbol: 'none',
+              silent: true,
+              animation: false,
+              data: markLineData as never,
+            } : undefined,
+            data: actual,
+          })
         })
 
-        // Dashed forecast anchored to last 30s fit (Option A: live solid line fills in alongside it).
-        if (channel === 'food_core') {
-          if (pred && (pred.state === 'estimated' || pred.state === 'beyond_horizon') && pred.points.length >= 2) {
-            series.push({
-              id: `${probe.id}:forecast`,
-              name: probe.name,
-              type: 'line',
-              animation: false,
-              showSymbol: false,
-              itemStyle: { color },
-              lineStyle: { color, type: 'dashed', width: 2, opacity: 0.85 },
-              data: pred.points.map(([ts, tempC]) => [ts, celsiusToDisplay(tempC, unit)]),
-            })
-          }
-        } else if (pred && pred.ambient.state !== 'unavailable') {
+        if (pred && (pred.state === 'estimated' || pred.state === 'beyond_horizon') && pred.points.length >= 2) {
+          series.push({
+            id: `${activeProfileProbe.id}:core:forecast`,
+            name: 'Food core',
+            type: 'line',
+            animation: false,
+            showSymbol: false,
+            itemStyle: { color: '#ffbf85' },
+            lineStyle: { color: '#ffbf85', type: 'dashed', width: 2.2, opacity: 0.85 },
+            data: pred.points.map(([ts, tempC]) => [ts, celsiusToDisplay(tempC, unit)]),
+          })
+        }
+        if (pred && pred.ambient.state !== 'unavailable') {
           const ambPoints = buildAmbientProjectionPoints(
             pred.ambient,
             predWindow.fitTimeMs,
@@ -401,18 +434,121 @@ export default function TemperatureChart({
           )
           if (ambPoints.length >= 2) {
             series.push({
-              id: `${probe.id}:forecast`,
-              name: probe.name,
+              id: `${activeProfileProbe.id}:amb:forecast`,
+              name: 'Ambient',
               type: 'line',
               animation: false,
               showSymbol: false,
-              itemStyle: { color },
-              lineStyle: { color, type: 'dashed', width: 2, opacity: 0.85 },
+              itemStyle: { color: '#9fb0c0' },
+              lineStyle: { color: '#9fb0c0', type: 'dashed', width: 1.6, opacity: 0.8 },
               data: ambPoints,
             })
           }
         }
-      })
+      } else {
+        const baseChannel: HistoryChannel = effectiveChannel === 'ambient' ? 'ambient' : 'food_core'
+        legendNames = activeProbes.map((p) => p.name)
+        activeProbes.forEach((probe, index) => {
+          const color = colors[index % colors.length]
+          const pred = predictionsByProbe.get(probe.id)
+          const actualAll = buildProbeSeriesData(visibleHistory, probe.id, baseChannel, unit, {
+            saved: false, recentCutoff, stride, bucketSeconds: serverHistory.bucketSeconds,
+          })
+          const actual = actualAll.filter(([ts]) => ts >= predWindow.startMs)
+
+          const markLineData: Record<string, unknown>[] = []
+          if (index === 0) {
+            markLineData.push({
+              xAxis: predictionLiveNowMs,
+              name: 'Now',
+              lineStyle: { color: '#9fb0c0', type: 'solid', width: 1 },
+              label: { show: true, formatter: 'Now', color: '#c0cbd6', position: 'insideEndTop' },
+            })
+            for (const startTs of heatStartMarkers) {
+              markLineData.push({
+                xAxis: startTs,
+                name: 'On heat',
+                lineStyle: { color: '#ffbe76', type: 'dotted', width: 1 },
+                label: { show: true, formatter: 'On heat', color: '#ffbe76', position: 'insideStartTop' },
+              })
+            }
+          }
+          if (
+            baseChannel === 'food_core'
+            && probe.target_temp_c != null
+            && Number.isFinite(probe.target_temp_c)
+            && pred
+            && pred.state !== 'disabled'
+            && pred.state !== 'not_started'
+            && pred.state !== 'removed'
+          ) {
+            const targetDisplay = celsiusToDisplay(probe.target_temp_c, unit)
+            markLineData.push({
+              yAxis: targetDisplay,
+              name: `${probe.name} target`,
+              lineStyle: { color, type: 'dotted', width: 1, opacity: 0.7 },
+              label: {
+                show: true,
+                formatter: `${targetDisplay}°${unit}`,
+                color,
+                position: 'insideEndTop',
+              },
+            })
+          }
+
+          series.push({
+            id: probe.id,
+            name: probe.name,
+            type: 'line',
+            animation: false,
+            itemStyle: { color },
+            lineStyle: { color, width: 2 },
+            showSymbol: actual.length < 3,
+            markLine: markLineData.length > 0 ? {
+              symbol: 'none',
+              silent: true,
+              animation: false,
+              data: markLineData as never,
+            } : undefined,
+            data: actual,
+          })
+
+          // Dashed forecast anchored to last 30s fit (Option A: live solid line fills in alongside it).
+          if (baseChannel === 'food_core') {
+            if (pred && (pred.state === 'estimated' || pred.state === 'beyond_horizon') && pred.points.length >= 2) {
+              series.push({
+                id: `${probe.id}:forecast`,
+                name: probe.name,
+                type: 'line',
+                animation: false,
+                showSymbol: false,
+                itemStyle: { color },
+                lineStyle: { color, type: 'dashed', width: 2, opacity: 0.85 },
+                data: pred.points.map(([ts, tempC]) => [ts, celsiusToDisplay(tempC, unit)]),
+              })
+            }
+          } else if (pred && pred.ambient.state !== 'unavailable') {
+            const ambPoints = buildAmbientProjectionPoints(
+              pred.ambient,
+              predWindow.fitTimeMs,
+              predWindow.endMs,
+              unit,
+            )
+            if (ambPoints.length >= 2) {
+              series.push({
+                id: `${probe.id}:forecast`,
+                name: probe.name,
+                type: 'line',
+                animation: false,
+                showSymbol: false,
+                itemStyle: { color },
+                lineStyle: { color, type: 'dashed', width: 2, opacity: 0.85 },
+                data: ambPoints,
+              })
+            }
+          }
+        })
+      }
 
       chart.current?.setOption({
         animation: false,
@@ -423,7 +559,7 @@ export default function TemperatureChart({
           trigger: 'axis',
           formatter: (params: unknown) => formatPredictionTooltip(params, predictionLiveNowMs, unit),
         },
-        legend: { top: 6, data: activeProbes.map((p) => p.name), textStyle: { color: '#d1dbe4' } },
+        legend: { top: 6, data: legendNames, textStyle: { color: '#d1dbe4' } },
         grid: { left: 60, right: 26, top: 52, bottom: 34 },
         xAxis: {
           type: 'time',
@@ -442,20 +578,41 @@ export default function TemperatureChart({
       return
     }
 
-    const rawSeries = activeProbes.map((probe) => ({
-      probe,
-      data: buildProbeSeriesData(visibleHistory, probe.id, channel, unit, {
-        saved, recentCutoff, stride, bucketSeconds: serverHistory.bucketSeconds,
-      }),
-    }))
+    const baseChannel: HistoryChannel = effectiveChannel === 'ambient' ? 'ambient' : 'food_core'
+    const rawEntries = isShaftProfile && activeProfileProbe
+      ? PROFILE_DEPTH_SERIES.map((depth) => ({
+        id: `${activeProfileProbe.id}:${depth.key}`,
+        name: depth.label,
+        color: depth.color,
+        width: depth.width,
+        data: buildProbeSeriesData(visibleHistory, activeProfileProbe.id, depth.sensorType, unit, {
+          saved,
+          recentCutoff,
+          stride,
+          bucketSeconds: serverHistory.bucketSeconds,
+          sensorIndex: depth.sensorIndex,
+        }),
+      }))
+      : activeProbes.map((probe, index) => ({
+        id: probe.id,
+        name: probe.name,
+        color: colors[index % colors.length],
+        width: 2,
+        data: buildProbeSeriesData(visibleHistory, probe.id, baseChannel, unit, {
+          saved, recentCutoff, stride, bucketSeconds: serverHistory.bucketSeconds,
+        }),
+      }))
+
     const scrollAnchorMs = isScroll
-      ? computeScrollAnchorMs(scrollNowMs, rawSeries.map((entry) => entry.data), scrollFallbackAnchorMs)
+      ? computeScrollAnchorMs(scrollNowMs, rawEntries.map((entry) => entry.data), scrollFallbackAnchorMs)
       : 0
 
-    const series: LineSeriesOption[] = rawSeries.map(({ probe, data }, index) => ({
-      ...(isScroll ? { id: probe.id, animation: false } : {}),
-      name: probe.name,
+    const series: LineSeriesOption[] = rawEntries.map((entry, index) => ({
+      ...(isScroll ? { id: entry.id, animation: false } : {}),
+      name: entry.name,
       type: 'line',
+      itemStyle: { color: entry.color },
+      lineStyle: { color: entry.color, width: entry.width },
       markLine: index === 0 && timeline ? {
         symbol: 'none',
         animation: false,
@@ -468,7 +625,7 @@ export default function TemperatureChart({
         ],
       } : undefined,
       showSymbol: visibleHistory.length < 3,
-      data: isScroll ? toRelativeSeriesData(data, scrollAnchorMs) : data,
+      data: isScroll ? toRelativeSeriesData(entry.data, scrollAnchorMs) : entry.data,
     }))
 
     chart.current?.setOption({
@@ -480,7 +637,7 @@ export default function TemperatureChart({
         trigger: 'axis',
         formatter: (params: unknown) => formatScrollTooltip(params, scrollAnchorMs, unit),
       } : { trigger: 'axis' },
-      legend: { top: 6, data: activeProbes.map((p) => p.name), textStyle: { color: '#d1dbe4' } },
+      legend: { top: 6, data: rawEntries.map((entry) => entry.name), textStyle: { color: '#d1dbe4' } },
       grid: { left: 60, right: 22, top: 52, bottom: 34 },
       xAxis: isScroll ? {
         type: 'value',
@@ -512,7 +669,8 @@ export default function TemperatureChart({
       series,
     }, modeChanged ? { notMerge: true } : { replaceMerge: ['series'] })
   }, [
-    channel, effectiveMode, latestFeed, predictionFit, predictionLiveNowMs,
+    activeProfileProbe, effectiveChannel, effectiveMode, isShaftProfile,
+    latestFeed, predictionFit, predictionLiveNowMs,
     recentCutoff, saved, scrollFallbackAnchorMs, scrollNowMs,
     selectedWindow.ms, selectedWindow.tickMs, serverHistory.bucketSeconds, stride,
     timeline, unit, visibleHistory,
@@ -563,9 +721,18 @@ export default function TemperatureChart({
           )}
           <label>
             Channel
-            <select value={channel} onChange={(event) => setChannel(event.target.value as Channel)}>
+            <select value={effectiveChannel} onChange={(event) => setChannel(event.target.value as Channel)}>
               <option value="food_core">Food core</option>
               <option value="ambient">Ambient</option>
+              {probes.length > 0 && (
+                <optgroup label="Shaft profile (6 curves)">
+                  {probes.map((probe) => (
+                    <option key={probe.id} value={`profile:${probe.id}`}>
+                      {probe.name} (Core + Shaft 1–4 + Ambient)
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </label>
           {effectiveMode === 'prediction' && !readOnly && onStartAllOnHeat && probes.length > 0 && (
@@ -585,7 +752,7 @@ export default function TemperatureChart({
           {predictionFit.predictions.map((entry, index) => {
             const color = colors[index % colors.length]
             const foodBadge = entry.foodType !== 'general' ? ` (${entry.foodLabel})` : ''
-            if (channel === 'ambient') {
+            if (effectiveChannel === 'ambient') {
               const steadyText = entry.ambient.steadyStateC != null
                 ? `${celsiusToDisplay(entry.ambient.steadyStateC, unit)}°${unit} (${entry.ambient.state})`
                 : 'Unavailable'

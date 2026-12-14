@@ -1,7 +1,11 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { batteryStatus, formatTemperature, type Reading, type Snapshot, type Unit } from './telemetry.ts'
 import { recordSnapshot } from './history.ts'
+import {
+  createCookAlertTracker, dispatchBrowserNotification, evaluateCookAlerts,
+  playAlertChime, unlockAndRequestAlertPermissions, type CookAlertEvent,
+} from './alerts.ts'
 import type { ProbePrediction } from './prediction.ts'
 import BluetoothScan from './BluetoothScan.tsx'
 import ProbePredictionControl, { type ProbePredictionPayload } from './ProbePredictionControl.tsx'
@@ -43,10 +47,49 @@ function App() {
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [profileError, setProfileError] = useState('')
   const [predictions, setPredictions] = useState<Record<string, ProbePrediction>>({})
+  const [alertsEnabled, setAlertsEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('thermiq.alertsEnabled') === '1'
+    } catch {
+      return false
+    }
+  })
+  const [activeAlerts, setActiveAlerts] = useState<CookAlertEvent[]>([])
+  const alertTrackerRef = useRef(createCookAlertTracker())
 
   const handlePredictionsChange = useCallback((next: Record<string, ProbePrediction>) => {
     setPredictions(next)
   }, [])
+
+  useEffect(() => {
+    if (!alertsEnabled) return
+    const list = Object.values(predictions)
+    if (list.length === 0) return
+    const fired = evaluateCookAlerts(list, alertTrackerRef.current, Date.now(), unit)
+    if (fired.length === 0) return
+    // Play highest-priority chime once per batch
+    const priorityOrder = ['target_reached', 'probe_offline', 'heads_up'] as const
+    const topKind = priorityOrder.find((k) => fired.some((e) => e.kind === k)) ?? fired[0].kind
+    playAlertChime(topKind)
+    for (const evt of fired) {
+      dispatchBrowserNotification(evt)
+    }
+    setActiveAlerts((prev) => [...fired, ...prev.filter((p) => !fired.some((f) => f.id === p.id))].slice(0, 6))
+  }, [alertsEnabled, predictions, unit])
+
+  function toggleAlerts() {
+    const next = !alertsEnabled
+    setAlertsEnabled(next)
+    try {
+      window.localStorage.setItem('thermiq.alertsEnabled', next ? '1' : '0')
+    } catch {
+      // Ignore storage failures
+    }
+    if (next) {
+      alertTrackerRef.current = createCookAlertTracker()
+      void unlockAndRequestAlertPermissions()
+    }
+  }
 
   function applyProbePredictionState(
     updates: {
@@ -54,6 +97,7 @@ function App() {
       food_type?: string | null
       target_temp_c: number | null
       target_ambient_c?: number | null
+      known_thickness_mm?: number | null
       started_at: string | null
     }[],
   ) {
@@ -66,6 +110,7 @@ function App() {
           food_type: updated.food_type ?? null,
           target_temp_c: updated.target_temp_c,
           target_ambient_c: updated.target_ambient_c ?? null,
+          known_thickness_mm: updated.known_thickness_mm ?? null,
           prediction_started_at: updated.started_at,
         }
         : probe
@@ -192,15 +237,47 @@ function App() {
     <main>
       <header className="topbar">
         <strong>Therm<span>IQ</span></strong>
-        <fieldset>
-          <legend className="sr-only">Temperature unit</legend>
-          {(['F', 'C'] as const).map((option) => (
-            <button key={option} aria-pressed={unit === option} onClick={() => setUnit(option)}>
-              °{option}
-            </button>
-          ))}
-        </fieldset>
+        <div className="topbar-controls">
+          <button
+            type="button"
+            className="alerts-toggle"
+            aria-pressed={alertsEnabled}
+            title="Toggle 2-minute heads-up, target reached, and probe offline audio/browser alerts"
+            onClick={toggleAlerts}
+          >
+            <span aria-hidden="true">{alertsEnabled ? '🔔' : '🔕'}</span>{' '}
+            Alerts {alertsEnabled ? 'On' : 'Off'}
+          </button>
+          <fieldset>
+            <legend className="sr-only">Temperature unit</legend>
+            {(['F', 'C'] as const).map((option) => (
+              <button key={option} aria-pressed={unit === option} onClick={() => setUnit(option)}>
+                °{option}
+              </button>
+            ))}
+          </fieldset>
+        </div>
       </header>
+      {activeAlerts.length > 0 && (
+        <section className="cook-alerts" aria-label="Active cook alerts">
+          {activeAlerts.map((evt) => (
+            <div key={evt.id} className={`cook-alert-banner alert-${evt.kind}`} role="alert">
+              <div>
+                <strong>{evt.title}</strong>
+                <span> · {evt.body}</span>
+              </div>
+              <button
+                type="button"
+                className="compact-btn"
+                aria-label={`Dismiss alert: ${evt.title}`}
+                onClick={() => setActiveAlerts((prev) => prev.filter((item) => item.id !== evt.id))}
+              >
+                Dismiss
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
       {access === 'viewer' && <p className="readonly-banner" role="status">
         <span aria-hidden="true">🔒 </span><strong>Read only</strong> · You can view live readings and the active cook.
       </p>}

@@ -11,6 +11,7 @@ from telemetry import TelemetrySnapshot
 ProbeText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 FoodTypeSlug = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[a-z][a-z0-9_]{0,39}$")]
 TargetTemperature = Annotated[FiniteFloat, Field(ge=-100, le=1000)]
+KnownThicknessMm = Annotated[FiniteFloat, Field(ge=5, le=300)]
 
 
 class ProbePreference(BaseModel):
@@ -23,6 +24,7 @@ class ProbePredictionUpdate(BaseModel):
     food_type: FoodTypeSlug | None = None
     target_temp_c: TargetTemperature | None = None
     target_ambient_c: TargetTemperature | None = None
+    known_thickness_mm: KnownThicknessMm | None = None
     started_at: AwareDatetime | None = None
     start_now: bool = False
 
@@ -37,6 +39,7 @@ class ProbePredictionState(BaseModel):
     food_type: FoodTypeSlug | None = None
     target_temp_c: TargetTemperature | None = None
     target_ambient_c: TargetTemperature | None = None
+    known_thickness_mm: KnownThicknessMm | None = None
     started_at: AwareDatetime | None = None
 
 
@@ -59,7 +62,8 @@ class ProbeStore:
                     target_temp_c REAL,
                     started_at TEXT,
                     food_type TEXT,
-                    target_ambient_c REAL
+                    target_ambient_c REAL,
+                    known_thickness_mm REAL
                 )
             """)
             columns = {row[1] for row in db.execute("PRAGMA table_info(probe_targets)").fetchall()}
@@ -69,6 +73,8 @@ class ProbeStore:
                 db.execute("ALTER TABLE probe_targets ADD COLUMN food_type TEXT")
             if "target_ambient_c" not in columns:
                 db.execute("ALTER TABLE probe_targets ADD COLUMN target_ambient_c REAL")
+            if "known_thickness_mm" not in columns:
+                db.execute("ALTER TABLE probe_targets ADD COLUMN known_thickness_mm REAL")
 
     def list_preferences(self) -> list[ProbePreference]:
         with closing(sqlite3.connect(self.path)) as db:
@@ -95,8 +101,9 @@ class ProbeStore:
             started_expr = "started_at" if "started_at" in columns else "NULL"
             food_expr = "food_type" if "food_type" in columns else "NULL"
             ambient_expr = "target_ambient_c" if "target_ambient_c" in columns else "NULL"
+            thickness_expr = "known_thickness_mm" if "known_thickness_mm" in columns else "NULL"
             rows = db.execute(
-                f"SELECT probe_id, target_temp_c, {started_expr}, {food_expr}, {ambient_expr} "
+                f"SELECT probe_id, target_temp_c, {started_expr}, {food_expr}, {ambient_expr}, {thickness_expr} "
                 "FROM probe_targets ORDER BY probe_id ASC"
             ).fetchall()
             return {
@@ -105,9 +112,10 @@ class ProbeStore:
                     food_type=None if not food_type or food_type == "general" else str(food_type),
                     target_temp_c=None if target_temp_c is None else float(target_temp_c),
                     target_ambient_c=None if target_ambient_c is None else float(target_ambient_c),
+                    known_thickness_mm=None if known_thickness_mm is None else float(known_thickness_mm),
                     started_at=None if started_at is None else datetime.fromisoformat(started_at).astimezone(UTC),
                 )
-                for probe_id, target_temp_c, started_at, food_type, target_ambient_c in rows
+                for probe_id, target_temp_c, started_at, food_type, target_ambient_c, known_thickness_mm in rows
             }
 
     def update_prediction(self, probe_id: str, update: ProbePredictionUpdate) -> ProbePredictionState:
@@ -117,7 +125,7 @@ class ProbeStore:
         self.initialize()
         with closing(sqlite3.connect(self.path)) as db, db:
             existing = db.execute(
-                "SELECT target_temp_c, started_at, food_type, target_ambient_c "
+                "SELECT target_temp_c, started_at, food_type, target_ambient_c, known_thickness_mm "
                 "FROM probe_targets WHERE probe_id = ?",
                 (cleaned,),
             ).fetchone()
@@ -125,6 +133,7 @@ class ProbeStore:
             started_iso: str | None = None if existing is None else existing[1]
             food_type: str | None = None if existing is None or not existing[2] else str(existing[2])
             ambient_c: float | None = None if existing is None or existing[3] is None else float(existing[3])
+            thickness_mm: float | None = None if existing is None or existing[4] is None else float(existing[4])
 
             if "food_type" in update.model_fields_set:
                 food_type = None if not update.food_type or update.food_type == "general" else update.food_type
@@ -132,31 +141,43 @@ class ProbeStore:
                 target_c = None if update.target_temp_c is None else round(float(update.target_temp_c), 2)
             if "target_ambient_c" in update.model_fields_set:
                 ambient_c = None if update.target_ambient_c is None else round(float(update.target_ambient_c), 2)
+            if "known_thickness_mm" in update.model_fields_set:
+                thickness_mm = None if update.known_thickness_mm is None else round(float(update.known_thickness_mm), 2)
             if update.start_now:
                 started_iso = datetime.now(UTC).isoformat()
             elif "started_at" in update.model_fields_set:
                 started_iso = None if update.started_at is None else update.started_at.astimezone(UTC).isoformat()
 
-            if target_c is None and started_iso is None and food_type is None and ambient_c is None:
+            if (
+                target_c is None
+                and started_iso is None
+                and food_type is None
+                and ambient_c is None
+                and thickness_mm is None
+            ):
                 db.execute("DELETE FROM probe_targets WHERE probe_id = ?", (cleaned,))
             else:
                 db.execute(
                     """
-                    INSERT INTO probe_targets(probe_id, target_temp_c, started_at, food_type, target_ambient_c)
-                    VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO probe_targets(
+                        probe_id, target_temp_c, started_at, food_type, target_ambient_c, known_thickness_mm
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(probe_id) DO UPDATE SET
                         target_temp_c = excluded.target_temp_c,
                         started_at = excluded.started_at,
                         food_type = excluded.food_type,
-                        target_ambient_c = excluded.target_ambient_c
+                        target_ambient_c = excluded.target_ambient_c,
+                        known_thickness_mm = excluded.known_thickness_mm
                     """,
-                    (cleaned, target_c, started_iso, food_type, ambient_c),
+                    (cleaned, target_c, started_iso, food_type, ambient_c, thickness_mm),
                 )
         return ProbePredictionState(
             probe_id=cleaned,
             food_type=food_type,
             target_temp_c=target_c,
             target_ambient_c=ambient_c,
+            known_thickness_mm=thickness_mm,
             started_at=None if started_iso is None else datetime.fromisoformat(started_iso).astimezone(UTC),
         )
 
@@ -179,19 +200,23 @@ class ProbeStore:
         with closing(sqlite3.connect(self.path)) as db, db:
             for cleaned in cleaned_ids:
                 existing = db.execute(
-                    "SELECT target_temp_c, food_type, target_ambient_c FROM probe_targets WHERE probe_id = ?",
+                    "SELECT target_temp_c, food_type, target_ambient_c, known_thickness_mm "
+                    "FROM probe_targets WHERE probe_id = ?",
                     (cleaned,),
                 ).fetchone()
                 target_c = None if existing is None or existing[0] is None else float(existing[0])
                 food_type = None if existing is None or not existing[1] or existing[1] == "general" else str(existing[1])
                 ambient_c = None if existing is None or existing[2] is None else float(existing[2])
+                thickness_mm = None if existing is None or existing[3] is None else float(existing[3])
                 db.execute(
                     """
-                    INSERT INTO probe_targets(probe_id, target_temp_c, started_at, food_type, target_ambient_c)
-                    VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO probe_targets(
+                        probe_id, target_temp_c, started_at, food_type, target_ambient_c, known_thickness_mm
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(probe_id) DO UPDATE SET started_at = excluded.started_at
                     """,
-                    (cleaned, target_c, started_iso, food_type, ambient_c),
+                    (cleaned, target_c, started_iso, food_type, ambient_c, thickness_mm),
                 )
                 results.append(
                     ProbePredictionState(
@@ -199,6 +224,7 @@ class ProbeStore:
                         food_type=food_type,
                         target_temp_c=target_c,
                         target_ambient_c=ambient_c,
+                        known_thickness_mm=thickness_mm,
                         started_at=timestamp,
                     )
                 )
@@ -233,6 +259,7 @@ class ProbeStore:
                 "food_type": predictions[probe.id].food_type if probe.id in predictions else None,
                 "target_temp_c": predictions[probe.id].target_temp_c if probe.id in predictions else None,
                 "target_ambient_c": predictions[probe.id].target_ambient_c if probe.id in predictions else None,
+                "known_thickness_mm": predictions[probe.id].known_thickness_mm if probe.id in predictions else None,
                 "prediction_started_at": predictions[probe.id].started_at if probe.id in predictions else None,
             })
             for _, probe in sorted(

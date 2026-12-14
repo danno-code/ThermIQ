@@ -13,6 +13,7 @@ class Probe(BaseModel):
     food_type: str | None = None
     target_temp_c: FiniteFloat | None = None
     target_ambient_c: FiniteFloat | None = None
+    known_thickness_mm: FiniteFloat | None = None
     prediction_started_at: AwareDatetime | None = None
 
 

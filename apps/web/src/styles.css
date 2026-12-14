@@ -13,6 +13,13 @@ main { max-width: 1220px; margin: auto; padding: 0 clamp(16px, 5vw, 64px) 48px; 
 .topbar { border-bottom: 1px solid #35414d; padding: 20px 0; }
 .topbar strong { font-size: 1.35rem; }
 .topbar strong span { color: #66e0ca; }
+.topbar-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.alerts-toggle { border: 1px solid #455462; border-radius: 9px; padding: 0 12px; font-size: 0.9rem; color: #c0cbd6; }
+.alerts-toggle[aria-pressed="true"] { border-color: #3f786d; background: #294941; color: #9ff4e3; }
+.cook-alerts { display: grid; gap: 8px; margin: 14px 0 0; }
+.cook-alert-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-radius: 8px; border: 1px solid #3f786d; background: #1d3632; color: #e8fbf7; font-size: 0.92rem; }
+.cook-alert-banner.alert-heads_up { border-color: #8f7a3f; background: #312c1d; color: #fff2cc; }
+.cook-alert-banner.alert-probe_offline { border-color: #a95d49; background: #36221e; color: #ffd9ce; }
 fieldset { display: flex; gap: 4px; border: 1px solid #455462; padding: 3px; margin: 0; border-radius: 9px; }
 button { border: 0; border-radius: 5px; background: transparent; color: inherit; min-width: 44px; min-height: 44px; font: inherit; cursor: pointer; }
 button[aria-pressed="true"] { background: #294941; color: #9ff4e3; }
@@ -28,11 +35,6 @@ article:nth-child(2) { border-top-color: #8eb9ff; }
 article:nth-child(3) { border-top-color: #e5a2f5; }
 article:nth-child(4) { border-top-color: #ffbe76; }
 h2 { margin: 0 0 20px; font-size: 1.1rem; }
-.probe-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 0 0 20px; }
-.probe-header h2 { margin: 0; }
-.battery-badge { display: inline-flex; align-items: center; gap: 5px; font-size: 0.85rem; font-weight: 600; font-variant-numeric: tabular-nums; color: #9ff4e3; border: 1px solid #3f786d; border-radius: 999px; padding: 3px 9px; white-space: nowrap; }
-.battery-badge.battery-low { color: #ffd3bc; border-color: #d97757; background: rgba(217, 119, 87, 0.14); }
-.battery-badge.battery-stale { color: #9fb0c0; border-color: #455462; }
 dl, dd { margin: 0; }
 dl > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin: 10px 0; }
 dt { color: #c0cbd6; }
@@ -47,12 +49,22 @@ dl .core { display: block; margin-bottom: 20px; }
 .history h2 { margin: 0; }
 .history p { color: #b1bfcd; margin: 4px 0 0; }
 .history select { margin-left: 8px; border: 1px solid #455462; border-radius: 6px; padding: 8px; min-height: 44px; font: inherit; }
-.history select:disabled { opacity: 0.45; cursor: not-allowed; }
-.control-disabled { opacity: 0.65; }
 .prediction-summary { list-style: none; display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 10px 0 0; margin: 8px 0 0; border-top: 1px solid #2b3846; font-size: 0.9rem; color: #d1dbe4; }
 .prediction-summary li { display: inline-flex; align-items: center; gap: 6px; }
 .prediction-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
 .probe-prediction { margin-top: 14px; padding-top: 12px; border-top: 1px solid #2d3b49; display: grid; gap: 8px; }
+.probe-shaft-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.85rem; color: #c0cbd6; padding-bottom: 4px; border-bottom: 1px dashed #2a3744; }
+.shaft-indicator { display: inline-flex; align-items: center; gap: 8px; }
+.shaft-diagram { display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; border-radius: 999px; background: #121820; border: 1px solid #334251; }
+.shaft-tip { width: 0; height: 0; border-top: 4px solid transparent; border-bottom: 4px solid transparent; border-right: 6px solid #8ea2b5; }
+.shaft-handle { width: 7px; height: 9px; border-radius: 2px; background: #5a6d7e; margin-left: 1px; }
+.shaft-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.shaft-dot.shaft-submerged { background: #67ddc7; box-shadow: 0 0 5px rgba(103, 221, 199, 0.55); }
+.shaft-dot.shaft-exposed { background: transparent; border: 1.8px solid #ffbe76; }
+.shaft-dot.shaft-ambient_eq { background: #6d8296; }
+.shaft-dot.shaft-missing { background: transparent; border: 1.5px dashed #4d5e6f; }
+.shaft-summary { font-size: 0.8rem; color: #9ff4e3; font-variant-numeric: tabular-nums; }
+.heat-detected-box { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 6px 8px; border-radius: 7px; border: 1px solid #487b70; background: rgba(41, 73, 65, 0.28); font-size: 0.83rem; color: #c9f7ec; }
 .probe-target-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #c0cbd6; font-size: 0.9rem; }
 .probe-target-input-group { display: inline-flex; align-items: center; gap: 6px; }
 .probe-target-input-group input { width: 78px; background: #121820; color: inherit; border: 1px solid #455462; border-radius: 6px; padding: 6px 8px; font: inherit; font-variant-numeric: tabular-nums; text-align: right; }
@@ -100,10 +112,3 @@ dl .core { display: block; margin-bottom: 20px; }
 .report-table th, .report-table td { padding: 8px; text-align: left; border-bottom: 1px solid #455462; }
 .chamber-three { width: 100%; height: clamp(230px, 52vw, 420px); background: #121820; border: 1px solid #455462; border-radius: 10px; }
 .readonly-banner { border: 1px solid #526879; background: #192630; color: #e4eff6; padding: .75rem 1rem; border-radius: .65rem; }
-.probe-settings { margin-top: 12px; }
-.probe-order-list { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 10px; }
-.probe-order-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid #374655; border-radius: 8px; background: #121820; }
-.probe-order-row label { display: grid; gap: 4px; flex: 1 1 220px; }
-.probe-order-row input { background: #1b2530; color: inherit; border: 1px solid #455462; border-radius: 6px; padding: 8px; font: inherit; }
-.probe-order-row .session-controls { margin-top: 0; }
-.probe-id { font-size: 0.85rem; color: #b1bfcd; font-family: ui-monospace, monospace; }

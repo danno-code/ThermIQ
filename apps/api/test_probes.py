@@ -70,19 +70,23 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
             self.assertEqual(snapshot["probes"], [
                 {
                     "id": "aa:bb:cc:dd:ee:01", "name": "Probe 1",
-                    "food_type": None, "target_temp_c": None, "target_ambient_c": None, "prediction_started_at": None,
+                    "food_type": None, "target_temp_c": None, "target_ambient_c": None,
+                    "known_thickness_mm": None, "prediction_started_at": None,
                 },
                 {
                     "id": "aa:bb:cc:dd:ee:02", "name": "Probe 2",
-                    "food_type": None, "target_temp_c": None, "target_ambient_c": None, "prediction_started_at": None,
+                    "food_type": None, "target_temp_c": None, "target_ambient_c": None,
+                    "known_thickness_mm": None, "prediction_started_at": None,
                 },
                 {
                     "id": "aa:bb:cc:dd:ee:03", "name": "Probe 3",
-                    "food_type": None, "target_temp_c": None, "target_ambient_c": None, "prediction_started_at": None,
+                    "food_type": None, "target_temp_c": None, "target_ambient_c": None,
+                    "known_thickness_mm": None, "prediction_started_at": None,
                 },
                 {
                     "id": "00:11:22:33:44:55", "name": "00:11:22:33:44:55",
-                    "food_type": None, "target_temp_c": None, "target_ambient_c": None, "prediction_started_at": None,
+                    "food_type": None, "target_temp_c": None, "target_ambient_c": None,
+                    "known_thickness_mm": None, "prediction_started_at": None,
                 },
             ])
             # Stable reading probe_id values remain untouched.
@@ -117,11 +121,18 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
             self.assertEqual(bad.status_code, 422)
             bad_food = await client.put("/api/v1/probes/aa:bb:cc:dd:ee:02/prediction", json={"food_type": "DROP TABLE"})
             self.assertEqual(bad_food.status_code, 422)
+            bad_thick = await client.put("/api/v1/probes/aa:bb:cc:dd:ee:02/prediction", json={"known_thickness_mm": 2.0})
+            self.assertEqual(bad_thick.status_code, 422)
 
-            # Set food_type, target, and per-probe cooker ambient on probe 2 without disturbing order.
+            # Set food_type, target, cooker ambient, and pre-cook known_thickness_mm on probe 2 without disturbing order.
             updated = await client.put(
                 "/api/v1/probes/aa:bb:cc:dd:ee:02/prediction",
-                json={"food_type": "salmon", "target_temp_c": 51.67, "target_ambient_c": 204.44},
+                json={
+                    "food_type": "salmon",
+                    "target_temp_c": 51.67,
+                    "target_ambient_c": 204.44,
+                    "known_thickness_mm": 25.4,
+                },
             )
             self.assertEqual(updated.status_code, 200)
             self.assertEqual(updated.json(), {
@@ -129,16 +140,18 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
                 "food_type": "salmon",
                 "target_temp_c": 51.67,
                 "target_ambient_c": 204.44,
+                "known_thickness_mm": 25.4,
                 "started_at": None,
             })
 
-            # Mark probe 2 as placed on heat; food_type, target_temp_c, and target_ambient_c stay intact.
+            # Mark probe 2 as placed on heat; food_type, target_temp_c, target_ambient_c, and known_thickness_mm stay intact.
             started = await client.put("/api/v1/probes/aa:bb:cc:dd:ee:02/prediction", json={"start_now": True})
             self.assertEqual(started.status_code, 200)
             started_body = started.json()
             self.assertEqual(started_body["food_type"], "salmon")
             self.assertEqual(started_body["target_temp_c"], 51.67)
             self.assertEqual(started_body["target_ambient_c"], 204.44)
+            self.assertEqual(started_body["known_thickness_mm"], 25.4)
             self.assertIsNotNone(started_body["started_at"])
 
             # Bulk start both probes atomically with an explicit UTC timestamp.
@@ -173,6 +186,7 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
             self.assertEqual(snapshot["probes"][1]["food_type"], "salmon")
             self.assertEqual(snapshot["probes"][1]["target_temp_c"], 51.67)
             self.assertEqual(snapshot["probes"][1]["target_ambient_c"], 204.44)
+            self.assertEqual(snapshot["probes"][1]["known_thickness_mm"], 25.4)
             self.assertEqual(snapshot["probes"][1]["prediction_started_at"], "2026-12-04T15:00:00Z")
 
             # Reset everything back to defaults (general, N/A, Auto, cleared start) -> row cleaned up.
@@ -182,6 +196,7 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
                     "food_type": "general",
                     "target_temp_c": None,
                     "target_ambient_c": None,
+                    "known_thickness_mm": None,
                     "started_at": None,
                 },
             )
@@ -191,6 +206,7 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
                 "food_type": None,
                 "target_temp_c": None,
                 "target_ambient_c": None,
+                "known_thickness_mm": None,
                 "started_at": None,
             })
             predictions = (await client.get("/api/v1/probes/predictions")).json()
