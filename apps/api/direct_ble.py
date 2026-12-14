@@ -42,8 +42,9 @@ def decode_advertisement(payload: bytes, address: str) -> dict[str, float | None
 
 
 class DirectBluetoothProvider:
-    def __init__(self, scanner_factory=None):
+    def __init__(self, scanner_factory=None, *, raw_logger=None):
         self.scanner_factory = scanner_factory
+        self.raw_logger = raw_logger
         self.scanner = None
         self.lock = asyncio.Lock()
         self.readings: dict[str, dict[str, SensorReading]] = {}
@@ -93,6 +94,16 @@ class DirectBluetoothProvider:
         if not values or (address not in self.readings and len(self.readings) >= 32):
             return
         now = datetime.now(UTC)
+        if self.raw_logger is not None:
+            raw_rssi = getattr(advertisement, "rssi", None)
+            rssi_dbm = int(raw_rssi) if isinstance(raw_rssi, int) and not isinstance(raw_rssi, bool) else None
+            self.raw_logger.log_direct_advertisement(
+                probe_id=address,
+                observed_at=now,
+                values=values,
+                rssi_dbm=rssi_dbm,
+                device_id=DIRECT_DEVICE_ID,
+            )
         readings = self.readings.setdefault(address, {})
         for channel, value in values.items():
             kind, index = CHANNELS[channel]

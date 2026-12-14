@@ -13,10 +13,15 @@ std::string probeId(const ProbeAddress& address) {
 }
 
 std::string relayPayload(const ProbeAddress& address, const ProbePacket& packet,
-                         const char* uuid, const char* measuredAt) {
+                         const char* uuid, const char* measuredAt,
+                         const int* rssiDbm) {
     std::string json = "{\"sample_id\":\"" + std::string(uuid)
         + "\",\"probe_id\":\"" + probeId(address)
-        + "\",\"measured_at\":\"" + measuredAt + "\",\"values\":{";
+        + "\",\"measured_at\":\"" + measuredAt + "\"";
+    if (rssiDbm != nullptr) {
+        json += ",\"rssi_dbm\":" + std::to_string(*rssiDbm);
+    }
+    json += ",\"values\":{";
     if (packet.type == PacketType::Temperature) {
         static const char* const channels[] = {
             "ambient_temperature", "food_temperature", "probe_tip_1_temperature",
