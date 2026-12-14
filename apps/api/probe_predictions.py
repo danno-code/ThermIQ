@@ -18,6 +18,7 @@ class ProbePredictionConfig(BaseModel):
     food_type: str | None = None
     target_temp_c: FiniteFloat | None = None
     target_ambient_c: FiniteFloat | None = None
+    known_thickness_mm: FiniteFloat | None = None
     started_at: AwareDatetime | None = None
     updated_at: AwareDatetime | None = None
 
@@ -26,6 +27,7 @@ class ProbePredictionUpdate(BaseModel):
     food_type: str | None = Field(default=None, max_length=40)
     target_temp_c: FiniteFloat | None = Field(default=None, ge=-100.0, le=1000.0)
     target_ambient_c: FiniteFloat | None = Field(default=None, ge=-100.0, le=1000.0)
+    known_thickness_mm: FiniteFloat | None = Field(default=None, ge=5.0, le=300.0)
     started_at: AwareDatetime | None = None
     start_now: bool = False
 
@@ -66,6 +68,7 @@ class ProbePredictionStore:
                     food_type TEXT,
                     target_temp_c REAL,
                     target_ambient_c REAL,
+                    known_thickness_mm REAL,
                     started_at TEXT,
                     updated_at TEXT NOT NULL
                 )
@@ -79,13 +82,15 @@ class ProbePredictionStore:
                 connection.execute("ALTER TABLE probe_targets ADD COLUMN food_type TEXT")
             if "target_ambient_c" not in cols:
                 connection.execute("ALTER TABLE probe_targets ADD COLUMN target_ambient_c REAL")
+            if "known_thickness_mm" not in cols:
+                connection.execute("ALTER TABLE probe_targets ADD COLUMN known_thickness_mm REAL")
             connection.commit()
 
     def list_predictions(self) -> list[ProbePredictionConfig]:
         with self._lock, closing(self._connect()) as connection:
             rows = connection.execute(
                 """
-                SELECT probe_id, food_type, target_temp_c, target_ambient_c, started_at, updated_at
+                SELECT probe_id, food_type, target_temp_c, target_ambient_c, known_thickness_mm, started_at, updated_at
                 FROM probe_targets
                 ORDER BY probe_id ASC
                 """
@@ -96,6 +101,7 @@ class ProbePredictionStore:
                 food_type=row["food_type"],
                 target_temp_c=row["target_temp_c"],
                 target_ambient_c=row["target_ambient_c"],
+                known_thickness_mm=row["known_thickness_mm"],
                 started_at=datetime.fromisoformat(row["started_at"]) if row["started_at"] else None,
                 updated_at=datetime.fromisoformat(row["updated_at"]) if row["updated_at"] else None,
             )
@@ -112,7 +118,7 @@ class ProbePredictionStore:
         with self._lock, closing(self._connect()) as connection:
             existing = connection.execute(
                 """
-                SELECT food_type, target_temp_c, target_ambient_c, started_at
+                SELECT food_type, target_temp_c, target_ambient_c, known_thickness_mm, started_at
                 FROM probe_targets
                 WHERE probe_id = ?
                 """,
@@ -122,6 +128,7 @@ class ProbePredictionStore:
             food_type = existing["food_type"] if existing else None
             target_temp_c = existing["target_temp_c"] if existing else None
             target_ambient_c = existing["target_ambient_c"] if existing else None
+            known_thickness_mm = existing["known_thickness_mm"] if existing else None
             started_at = (
                 datetime.fromisoformat(existing["started_at"])
                 if existing and existing["started_at"]
@@ -135,6 +142,12 @@ class ProbePredictionStore:
                 target_temp_c = update.target_temp_c
             if "target_ambient_c" in fields:
                 target_ambient_c = update.target_ambient_c
+            if "known_thickness_mm" in fields:
+                known_thickness_mm = (
+                    round(float(update.known_thickness_mm), 2)
+                    if update.known_thickness_mm is not None
+                    else None
+                )
             if update.start_now:
                 started_at = now
             elif "started_at" in fields:
@@ -143,13 +156,14 @@ class ProbePredictionStore:
             connection.execute(
                 """
                 INSERT INTO probe_targets (
-                    probe_id, food_type, target_temp_c, target_ambient_c, started_at, updated_at
+                    probe_id, food_type, target_temp_c, target_ambient_c, known_thickness_mm, started_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(probe_id) DO UPDATE SET
                     food_type = excluded.food_type,
                     target_temp_c = excluded.target_temp_c,
                     target_ambient_c = excluded.target_ambient_c,
+                    known_thickness_mm = excluded.known_thickness_mm,
                     started_at = excluded.started_at,
                     updated_at = excluded.updated_at
                 """,
@@ -158,6 +172,7 @@ class ProbePredictionStore:
                     food_type,
                     target_temp_c,
                     target_ambient_c,
+                    known_thickness_mm,
                     started_at.isoformat() if started_at else None,
                     now.isoformat(),
                 ),
@@ -168,6 +183,7 @@ class ProbePredictionStore:
             food_type=food_type,
             target_temp_c=target_temp_c,
             target_ambient_c=target_ambient_c,
+            known_thickness_mm=known_thickness_mm,
             started_at=started_at,
             updated_at=now,
         )
@@ -182,7 +198,7 @@ class ProbePredictionStore:
                     continue
                 existing = connection.execute(
                     """
-                    SELECT food_type, target_temp_c, target_ambient_c
+                    SELECT food_type, target_temp_c, target_ambient_c, known_thickness_mm
                     FROM probe_targets
                     WHERE probe_id = ?
                     """,
@@ -191,12 +207,13 @@ class ProbePredictionStore:
                 food_type = existing["food_type"] if existing else None
                 target_temp_c = existing["target_temp_c"] if existing else None
                 target_ambient_c = existing["target_ambient_c"] if existing else None
+                known_thickness_mm = existing["known_thickness_mm"] if existing else None
                 connection.execute(
                     """
                     INSERT INTO probe_targets (
-                        probe_id, food_type, target_temp_c, target_ambient_c, started_at, updated_at
+                        probe_id, food_type, target_temp_c, target_ambient_c, known_thickness_mm, started_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(probe_id) DO UPDATE SET
                         started_at = excluded.started_at,
                         updated_at = excluded.updated_at
@@ -206,6 +223,7 @@ class ProbePredictionStore:
                         food_type,
                         target_temp_c,
                         target_ambient_c,
+                        known_thickness_mm,
                         now.isoformat(),
                         now.isoformat(),
                     ),
@@ -216,6 +234,7 @@ class ProbePredictionStore:
                         food_type=food_type,
                         target_temp_c=target_temp_c,
                         target_ambient_c=target_ambient_c,
+                        known_thickness_mm=known_thickness_mm,
                         started_at=now,
                         updated_at=now,
                     )
@@ -239,6 +258,7 @@ class ProbePredictionStore:
                             "food_type": cfg.food_type,
                             "target_temp_c": cfg.target_temp_c,
                             "target_ambient_c": cfg.target_ambient_c,
+                            "known_thickness_mm": cfg.known_thickness_mm,
                             "prediction_started_at": cfg.started_at,
                         }
                     )

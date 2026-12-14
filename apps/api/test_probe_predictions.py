@@ -26,6 +26,7 @@ class ProbePredictionApiTests(unittest.TestCase):
                         "food_type": "salmon",
                         "target_temp_c": 51.67,
                         "target_ambient_c": 204.44,
+                        "known_thickness_mm": 25.4,
                         "start_now": True,
                     },
                 )
@@ -34,6 +35,7 @@ class ProbePredictionApiTests(unittest.TestCase):
                 self.assertEqual(body["food_type"], "salmon")
                 self.assertAlmostEqual(body["target_temp_c"], 51.67, places=2)
                 self.assertAlmostEqual(body["target_ambient_c"], 204.44, places=2)
+                self.assertAlmostEqual(body["known_thickness_mm"], 25.4, places=2)
                 self.assertIsNotNone(body["started_at"])
 
                 enriched = client.get("/api/v1/telemetry").json()
@@ -41,6 +43,7 @@ class ProbePredictionApiTests(unittest.TestCase):
                 self.assertEqual(matched["food_type"], "salmon")
                 self.assertAlmostEqual(matched["target_temp_c"], 51.67, places=2)
                 self.assertAlmostEqual(matched["target_ambient_c"], 204.44, places=2)
+                self.assertAlmostEqual(matched["known_thickness_mm"], 25.4, places=2)
                 self.assertIsNotNone(matched["prediction_started_at"])
 
                 # Clearing target preserves food_type and started_at

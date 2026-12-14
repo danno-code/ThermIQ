@@ -17,6 +17,7 @@ export type ProbeInfo = {
   food_type?: string | null
   target_temp_c?: number | null
   target_ambient_c?: number | null
+  known_thickness_mm?: number | null
   prediction_started_at?: string | null
 }
 

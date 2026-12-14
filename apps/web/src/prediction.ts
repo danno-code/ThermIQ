@@ -59,9 +59,18 @@ export type ThicknessEstimate = {
 }
 
 export type ProbePlacementWarning = {
-  kind: 'past_center' | 'shallow_insertion'
+  kind: 'past_center' | 'shallow_insertion' | 'off_center_vertical'
   message: string
   detail: string
+}
+
+export type ShaftSensorZone = 'submerged' | 'exposed' | 'ambient_eq' | 'missing'
+
+export type ShaftSensorStatus = {
+  /** 0 = Shaft 1 (tip) .. 3 = Shaft 4 (closest to ambient handle). */
+  index: number
+  tempC: number | null
+  zone: ShaftSensorZone
 }
 
 export type ProbePrediction = {
@@ -73,7 +82,9 @@ export type ProbePrediction = {
   model: ProbePredictionModel
   targetTempC: number | null
   targetAmbientC: number | null
+  knownThicknessMm: number | null
   startedAtMs: number | null
+  detectedHeatStartMs: number | null
   currentCoreC: number | null
   etaMs: number | null
   remainingMs: number | null
@@ -81,6 +92,7 @@ export type ProbePrediction = {
   steadyAmbientC: number | null
   effectiveShellCeilingC: number | null
   submergedShaftCount: number
+  shaftSensors: ShaftSensorStatus[]
   thicknessEstimate: ThicknessEstimate | null
   placementWarning: ProbePlacementWarning | null
   points: [number, number][]
@@ -127,13 +139,16 @@ function extractChannelSeries(
 function latestReadingStatus(
   snapshots: Snapshot[],
   probeId: string,
-  sensorType: 'food_core' | 'ambient',
+  sensorType: 'food_core' | 'ambient' | 'internal_shaft',
+  sensorIndex: number | null = null,
 ): { quality: Reading['quality']; ts: number; value: number | null } | null {
   for (let i = snapshots.length - 1; i >= 0; i--) {
     const snapshot = snapshots[i]
     const snapTs = Date.parse(snapshot.observed_at)
     const reading = snapshot.readings.find(
-      (entry) => entry.probe_id === probeId && entry.sensor_type === sensorType,
+      (entry) => entry.probe_id === probeId
+        && entry.sensor_type === sensorType
+        && (sensorIndex === null || entry.sensor_index === sensorIndex),
     )
     if (!reading) continue
     return {
@@ -694,6 +709,7 @@ function fitTwoNodeParams(
   initialMinCoreC: number,
   coreRiseC: number,
   profile: FoodProfile,
+  knownPriors: { betaPrior: { value: number; weight: number }; kShellPrior: { value: number; weight: number } } | null = null,
 ): TwoNodeParams | null {
   const n = gridTimes.length
   if (n < 5) return null
@@ -719,9 +735,11 @@ function fitTwoNodeParams(
     }
   }
 
+  const activeBetaPrior = knownPriors?.betaPrior ?? profile.betaPrior
+  const activeKShellPrior = knownPriors?.kShellPrior ?? profile.kShellPrior
   const phaseFn = profile.phaseFactor
-  let betaNum = profile.betaPrior ? profile.betaPrior.weight * profile.betaPrior.value : 0
-  let betaDen = profile.betaPrior ? profile.betaPrior.weight : 0
+  let betaNum = activeBetaPrior ? activeBetaPrior.weight * activeBetaPrior.value : 0
+  let betaDen = activeBetaPrior ? activeBetaPrior.weight : 0
   let betaPairs = 0
 
   for (let i = betaStartIdx; i < n - 1; i++) {
@@ -740,7 +758,7 @@ function fitTwoNodeParams(
     betaPairs++
   }
 
-  if ((betaPairs < 3 && profile.betaPrior === null) || betaDen <= 1e-6) return null
+  if ((betaPairs < 3 && activeBetaPrior === null) || betaDen <= 1e-6) return null
   const rawBeta = betaNum / betaDen
   if (!Number.isFinite(rawBeta) || rawBeta <= 0.0003) return null
   const beta0 = clamp(rawBeta, 0.0005, 0.3)
@@ -757,7 +775,7 @@ function fitTwoNodeParams(
     Math.min(ambientSS, Math.max(wetPrior + 10, latestTs + 15)),
   )
   const priorTeff = clamp(wetPrior, minTeff, maxTeff)
-  const hasCalibratedK = profile.kShellPrior !== null
+  const hasCalibratedK = activeKShellPrior !== null
   const priorWeight = hasCalibratedK
     ? (shellRise < 25 || latestTs < 75 ? 0.12 : 0.03)
     : (shellRise < 25 || latestTs < 75 ? 0.05 : 0.008)
@@ -770,8 +788,8 @@ function fitTwoNodeParams(
   const steps = 32
   for (let g = 0; g <= steps; g++) {
     const teff = minTeff + (maxTeff - minTeff) * (g / steps)
-    let num = profile.kShellPrior ? profile.kShellPrior.weight * profile.kShellPrior.value : 0
-    let den = profile.kShellPrior ? profile.kShellPrior.weight : 0
+    let num = activeKShellPrior ? activeKShellPrior.weight * activeKShellPrior.value : 0
+    let den = activeKShellPrior ? activeKShellPrior.weight : 0
     let pairs = 0
     for (let i = 1; i < n - 1; i++) {
       const sPrev = shellSmooth[i - 1]
@@ -831,13 +849,14 @@ function fitOneNodeK(
   decayMs: number,
   targetTempC: number,
   profile: FoodProfile,
+  kPrior: { value: number; weight: number } | null = null,
 ): number | null {
   const n = gridTimes.length
   if (n < 5) return null
   const endTs = gridTimes[n - 1]
 
-  let num = 0
-  let den = 0
+  let num = kPrior ? kPrior.weight * kPrior.value : 0
+  let den = kPrior ? kPrior.weight : 0
   let pairs = 0
   for (let i = 1; i < n - 1; i++) {
     const cPrev = coreSmooth[i - 1]
@@ -854,7 +873,7 @@ function fitOneNodeK(
     den += w * gap * gap
     pairs++
   }
-  if (pairs < 3 || den <= 1e-6) return null
+  if ((pairs < 3 && kPrior === null) || den <= 1e-6) return null
   const k = num / den
   if (!Number.isFinite(k) || k <= 0.0002) return null
   return clamp(k, 0.0003, 0.25)
@@ -1010,6 +1029,157 @@ function effectiveSurfaceFilmMm(baseFilmMm: number, ambSteadyC: number): number 
 }
 
 /**
+ * Derive early-cook Bayesian rate priors (beta0, kShell, and 1-node k) from a user-entered
+ * pre-cook food thickness (mm) and current steady ambient estimate, anchoring minute-1 ETA
+ * even when the core starts super-chilled in its initial S-curve thermal toe.
+ */
+function deriveKnownThicknessPriors(
+  knownThicknessMm: number,
+  ambSteadyC: number | null,
+  profile: FoodProfile,
+): {
+  twoNode: { betaPrior: { value: number; weight: number }; kShellPrior: { value: number; weight: number } }
+  oneNode: { value: number; weight: number }
+} {
+  const hMm = clamp(knownThicknessMm, 5, 300)
+  const shapeParams = THICKNESS_SHAPE_PARAMS[profile.geometryShape]
+  const alpha = profile.thermalDiffusivityMm2PerMin
+  const ambRef = ambSteadyC ?? 180
+  const filmActual = effectiveSurfaceFilmMm(shapeParams.filmMm, ambRef)
+
+  // Internal conduction beta0 depends on intrinsic food thickness (at reference film), not oven temp.
+  const lamRef = (alpha * shapeParams.g2 * shapeParams.g2) / ((hMm + shapeParams.filmMm) ** 2)
+  const r0 = profile.betaPrior && profile.kShellPrior && profile.betaPrior.value > 0
+    ? clamp(profile.kShellPrior.value / profile.betaPrior.value, 0.35, 0.85)
+    : 0.52
+  const betaKnown = clamp(lamRef * ((1 + r0) / r0), 0.002, 0.28)
+
+  // Outer-shell relaxation kShell adjusts for actual oven temperature via filmActual.
+  const lamAmb = (alpha * shapeParams.g2 * shapeParams.g2) / ((hMm + filmActual) ** 2)
+  const invKs = Math.max(1 / 0.28, 1 / Math.max(0.0005, lamAmb) - 1 / betaKnown)
+  const ksKnown = clamp(1 / invKs, 0.002, 0.28)
+
+  const k1Known = clamp(
+    (alpha * shapeParams.g1 * shapeParams.g1) / ((hMm + filmActual) ** 2),
+    0.001,
+    0.25,
+  )
+
+  return {
+    twoNode: {
+      betaPrior: { value: betaKnown, weight: 6000 },
+      kShellPrior: { value: ksKnown, weight: 90_000 },
+    },
+    oneNode: { value: k1Known, weight: 90_000 },
+  }
+}
+
+/**
+ * Classify each of the 4 CQ60 internal shaft sensors (index 0 = tip .. index 3 = handle end)
+ * for live probe-card visualization ('submerged', 'exposed', 'ambient_eq', or 'missing').
+ */
+function classifyLatestShaftSensors(
+  snapshots: Snapshot[],
+  probeId: string,
+  fitTimeMs: number,
+  currentCoreC: number | null,
+  currentAmbC: number | null,
+  profile: FoodProfile,
+): ShaftSensorStatus[] {
+  const statuses = [0, 1, 2, 3].map((idx) => latestReadingStatus(snapshots, probeId, 'internal_shaft', idx))
+  if (statuses.every((entry) => entry === null)) return []
+
+  const inActiveGradient = currentCoreC !== null && currentAmbC !== null && currentAmbC - currentCoreC > 8
+  let outerExposed = false
+
+  return statuses.map((entry, idx) => {
+    const freshValid = entry !== null
+      && entry.quality === 'valid'
+      && entry.value !== null
+      && fitTimeMs - entry.ts <= PREDICTION_STALE_LIMIT_MS
+    if (!freshValid || entry === null || entry.value === null) {
+      return { index: idx, tempC: null, zone: 'missing' as const }
+    }
+    if (!inActiveGradient || currentCoreC === null || currentAmbC === null) {
+      return { index: idx, tempC: entry.value, zone: 'ambient_eq' as const }
+    }
+    if (outerExposed) {
+      return { index: idx, tempC: entry.value, zone: 'exposed' as const }
+    }
+    const ratio = (entry.value - currentCoreC) / (currentAmbC - currentCoreC)
+    if (ratio > profile.maxSubmergedRatio) {
+      outerExposed = true
+      return { index: idx, tempC: entry.value, zone: 'exposed' as const }
+    }
+    return { index: idx, tempC: entry.value, zone: 'submerged' as const }
+  })
+}
+
+/**
+ * Detect when an unstarted probe (prediction_started_at === null) was placed into a hot cooker
+ * by scanning back across the contiguous hot-ambient session to the entry jump timestamp.
+ */
+export function detectUnstartedHeatEntry(
+  snapshots: Snapshot[],
+  probeId: string,
+  fitTimeMs: number,
+  currentCoreC: number | null,
+  targetTempC: number | null,
+): number | null {
+  if (currentCoreC === null) return null
+  if (targetTempC !== null && currentCoreC >= targetTempC) return null
+
+  const lookbackMinTs = fitTimeMs - 3 * 60 * 60_000
+  const amb = extractChannelSeries(snapshots, probeId, 'ambient', lookbackMinTs)
+  if (amb.length < 4) return null
+
+  const latest = amb[amb.length - 1]
+  if (fitTimeMs - latest.t > PREDICTION_STALE_LIMIT_MS) return null
+  // Probe must currently sit inside a hot cooker meaningfully warmer than the food core.
+  if (latest.v < 52 || latest.v < currentCoreC + 18) return null
+
+  // Walk backward through the contiguous hot session (amb >= 42°C) to find where it entered heat.
+  let entryIdx = amb.length - 1
+  let sawPreHeatBaseline = false
+  let maxInSession = latest.v
+  let minInSession = latest.v
+
+  for (let i = amb.length - 2; i >= 0; i--) {
+    if (amb[i + 1].t - amb[i].t > 5 * 60_000) break
+    if (amb[i].v > maxInSession) maxInSession = amb[i].v
+    if (amb[i].v < minInSession) minInSession = amb[i].v
+    if (amb[i].v < 42) {
+      sawPreHeatBaseline = true
+      // Walk back up to 90s further while ambient was still steeply launching (>= +4°C/min) from room temp.
+      let launchIdx = i
+      while (launchIdx > 0 && amb[i].t - amb[launchIdx - 1].t <= 90_000) {
+        const dtMin = (amb[launchIdx].t - amb[launchIdx - 1].t) / 60_000
+        if (dtMin > 0 && (amb[launchIdx].v - amb[launchIdx - 1].v) / dtMin >= 4.0) {
+          launchIdx--
+        } else {
+          break
+        }
+      }
+      return amb[launchIdx].t
+    }
+    entryIdx = i
+  }
+
+  // If history started mid-ramp (already >= 42°C, e.g. 10m window), require a clear >= 18°C upward climb
+  // with steep initial rate (>= +4°C/min) so an idle empty grate sensor never triggers a false prompt.
+  if (!sawPreHeatBaseline && maxInSession - minInSession >= 18) {
+    const first = amb[entryIdx]
+    const earlyEnd = amb.find((pt, idx) => idx > entryIdx && pt.t >= first.t + 60_000)
+    if (earlyEnd) {
+      const earlySlope = (earlyEnd.v - first.v) / ((earlyEnd.t - first.t) / 60_000)
+      if (earlySlope >= 4.0) return first.t
+    }
+  }
+
+  return null
+}
+
+/**
  * Detect single-probe placement issues during active in-cooker heating using the 4 CQ60 shaft sensors:
  * - 'past_center': Shaft 1 (tip, index 0) is sustainedly warmer than inner Shaft 2/3, meaning the tip
  *   passed the thermal center toward the far crust or hot pan.
@@ -1025,6 +1195,8 @@ function detectPlacementWarning(
   coreRiseC: number,
   ambientSamples: SamplePoint[],
   profile: FoodProfile,
+  knownThicknessMm: number | null = null,
+  thicknessEstimate: ThicknessEstimate | null = null,
 ): ProbePlacementWarning | null {
   const elapsedMs = fitTimeMs - startedAtMs
   if (elapsedMs < 3 * 60_000 || coreRiseC < 3.0 || ambientSamples.length < 4) return null
@@ -1092,6 +1264,21 @@ function detectPlacementWarning(
         message: 'Shallow insertion — push probe deeper',
         detail: 'Shaft 2 (~28 mm from tip) is tracking close to cooker ambient temperature, indicating most of the probe shaft is exposed.',
       }
+    }
+  }
+
+  if (
+    knownThicknessMm !== null
+    && thicknessEstimate !== null
+    && thicknessEstimate.confidence !== 'low'
+    && coreRiseC >= 6.0
+    && thicknessEstimate.thicknessMm < 0.58 * knownThicknessMm
+    && knownThicknessMm - thicknessEstimate.thicknessMm >= 8.0
+  ) {
+    return {
+      kind: 'off_center_vertical',
+      message: 'Heating faster than entered thickness — probe may sit off-center',
+      detail: `Live heat diffusion matches ~${Math.round(thicknessEstimate.thicknessMm)} mm vs ${Math.round(knownThicknessMm)} mm entered; probe tip may sit closer to one surface than the center.`,
     }
   }
 
@@ -1332,6 +1519,7 @@ export function predictProbe(
     food_type?: string | null
     target_temp_c?: number | null
     target_ambient_c?: number | null
+    known_thickness_mm?: number | null
     prediction_started_at?: string | null
   },
   fitTimeMs: number,
@@ -1343,6 +1531,12 @@ export function predictProbe(
     : null
   const targetAmbientC = probe.target_ambient_c != null && Number.isFinite(probe.target_ambient_c)
     ? probe.target_ambient_c
+    : null
+  const knownThicknessMm = probe.known_thickness_mm != null
+    && Number.isFinite(probe.known_thickness_mm)
+    && probe.known_thickness_mm >= 5
+    && probe.known_thickness_mm <= 300
+    ? probe.known_thickness_mm
     : null
   const parsedStart = probe.prediction_started_at ? Date.parse(probe.prediction_started_at) : Number.NaN
   const startedAtMs = Number.isFinite(parsedStart) ? parsedStart : null
@@ -1363,6 +1557,19 @@ export function predictProbe(
     && fitTimeMs - latestCore.ts <= PREDICTION_STALE_LIMIT_MS
   const currentCoreC = coreValidAndFresh ? latestCore.value : null
 
+  const shaftSensors = classifyLatestShaftSensors(
+    snapshots,
+    probe.id,
+    fitTimeMs,
+    currentCoreC,
+    ambient.currentC,
+    profile,
+  )
+  const liveSubmergedCount = shaftSensors.filter((s) => s.zone === 'submerged').length
+  const detectedHeatStartMs = startedAtMs === null
+    ? detectUnstartedHeatEntry(snapshots, probe.id, fitTimeMs, currentCoreC, targetTempC)
+    : null
+
   const base: Omit<ProbePrediction, 'state'> = {
     probeId: probe.id,
     probeName: probe.name,
@@ -1371,14 +1578,17 @@ export function predictProbe(
     model: 'none',
     targetTempC,
     targetAmbientC,
+    knownThicknessMm,
     startedAtMs,
+    detectedHeatStartMs,
     currentCoreC,
     etaMs: null,
     remainingMs: null,
     elapsedMs: startedAtMs !== null ? Math.max(0, fitTimeMs - startedAtMs) : null,
     steadyAmbientC: ambient.steadyStateC,
     effectiveShellCeilingC: null,
-    submergedShaftCount: 0,
+    submergedShaftCount: liveSubmergedCount,
+    shaftSensors,
     thicknessEstimate: null,
     placementWarning: null,
     points: [],
@@ -1420,12 +1630,14 @@ export function predictProbe(
     totalCoreRiseC,
     ambientSamples,
     profile,
+    knownThicknessMm,
+    thicknessEstimate,
   )
   const baseWithThickness: Omit<ProbePrediction, 'state'> = {
     ...base,
     thicknessEstimate,
     placementWarning,
-    submergedShaftCount: thicknessEstimate?.submergedShaftCount ?? 0,
+    submergedShaftCount: thicknessEstimate?.submergedShaftCount ?? liveSubmergedCount,
   }
 
   if (targetTempC === null) {
@@ -1461,8 +1673,8 @@ export function predictProbe(
   const initialMinCoreC = Math.min(...initialSlice.map((s) => s.v))
   const coreRiseC = currentCoreC - initialMinCoreC
   const elapsedMs = Math.max(0, fitTimeMs - startedAtMs)
-  // Super-chilled / partially frozen cores (<= 2.5°C / 36.5°F) require >= 2.5°C rise to clear ice-crystal thermal lag.
-  const requiredWarmupRiseC = initialMinCoreC <= 2.5
+  // Super-chilled / partially frozen cores (<= 2.5°C / 36.5°F) require >= 2.5°C rise unless knownThicknessMm anchors priors.
+  const requiredWarmupRiseC = initialMinCoreC <= 2.5 && knownThicknessMm === null
     ? Math.max(2.5, profile.warmupMinCoreRiseC)
     : profile.warmupMinCoreRiseC
   if (elapsedMs < profile.warmupMaxMs && coreRiseC < requiredWarmupRiseC) {
@@ -1511,6 +1723,10 @@ export function predictProbe(
     }
   }
 
+  const knownPriors = knownThicknessMm !== null
+    ? deriveKnownThicknessPriors(knownThicknessMm, ambient.steadyStateC, profile)
+    : null
+
   // Primary model: coupled 2-node thermal diffusion with food-profile priors and wet-boundary ceiling.
   if (
     submergedIndices.length > 0
@@ -1523,7 +1739,7 @@ export function predictProbe(
     }
     const twoNode = fitTwoNodeParams(
       gridTimes, coreSmooth, shellSmooth, ambient.steadyStateC,
-      stepMin, decayMs, initialMinCoreC, coreRiseC, profile,
+      stepMin, decayMs, initialMinCoreC, coreRiseC, profile, knownPriors?.twoNode ?? null,
     )
     if (twoNode !== null) {
       const sim = integrateTwoNode(fitTimeMs, currentCoreC, latestShellC, targetTempC, twoNode, ambient, profile)
@@ -1556,7 +1772,10 @@ export function predictProbe(
   }
 
   if (ambient.state !== 'unavailable') {
-    const k = fitOneNodeK(gridTimes, coreSmooth, ambientSmooth, stepMin, decayMs, targetTempC, profile)
+    const k = fitOneNodeK(
+      gridTimes, coreSmooth, ambientSmooth, stepMin, decayMs, targetTempC, profile,
+      knownPriors?.oneNode ?? null,
+    )
     if (k !== null) {
       const sim = integrateOneNode(fitTimeMs, currentCoreC, targetTempC, k, ambient, profile)
       if (sim.etaMs !== null && sim.remainingMs !== null) {
@@ -1722,6 +1941,14 @@ export function formatThicknessEstimate(estimate: ThicknessEstimate, unit: Unit)
   const mm = Math.round(estimate.thicknessMm)
   const inches = (estimate.thicknessMm / 25.4).toFixed(1)
   return unit === 'F' ? `~${inches}" (${mm} mm)` : `~${mm} mm (${inches}")`
+}
+
+export function mmToDisplayThickness(mm: number, unit: Unit): number {
+  return unit === 'F' ? Number((mm / 25.4).toFixed(2)) : Number(mm.toFixed(1))
+}
+
+export function displayThicknessToMm(value: number, unit: Unit): number {
+  return Number((unit === 'F' ? value * 25.4 : value).toFixed(2))
 }
 
 export function celsiusToDisplay(c: number, unit: Unit): number {

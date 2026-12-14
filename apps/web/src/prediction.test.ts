@@ -3,8 +3,9 @@ import { test } from 'node:test'
 import { FOOD_PROFILES, getFoodProfile } from './foodProfiles.ts'
 import {
   buildAmbientProjectionPoints, celsiusToDisplay, computePredictionHistorySeconds,
-  computePredictionWindow, detectProbeRemoved, formatPredictionSummary,
-  formatRemainingDuration, formatThicknessEstimate, predictAmbient, predictProbe, type SamplePoint,
+  computePredictionWindow, detectProbeRemoved, displayThicknessToMm,
+  formatPredictionSummary, formatRemainingDuration, formatThicknessEstimate,
+  mmToDisplayThickness, predictAmbient, predictProbe, type SamplePoint,
 } from './prediction.ts'
 import type { Reading, Snapshot } from './telemetry.ts'
 
@@ -342,10 +343,11 @@ test('computePredictionWindow spans furthest active ETA and formats durations cl
   const p1 = {
     probeId: 'p1', probeName: 'P1', foodType: 'general' as const, foodLabel: 'General (Auto)',
     state: 'estimated' as const, model: 'two_node' as const,
-    targetTempC: 74, targetAmbientC: null, startedAtMs: startMs, currentCoreC: 60,
+    targetTempC: 74, targetAmbientC: null, knownThicknessMm: null,
+    startedAtMs: startMs, detectedHeatStartMs: null, currentCoreC: 60,
     etaMs: fitMs + 20 * 60_000, remainingMs: 20 * 60_000, elapsedMs: 20 * 60_000,
     steadyAmbientC: 120, effectiveShellCeilingC: 105, submergedShaftCount: 2,
-    thicknessEstimate: null, placementWarning: null, points: [], ambient: dummyAmbient,
+    shaftSensors: [], thicknessEstimate: null, placementWarning: null, points: [], ambient: dummyAmbient,
   }
   const p2 = {
     ...p1, probeId: 'p2', probeName: 'P2',
@@ -1004,4 +1006,96 @@ test('detects past_center and shallow_insertion placement warnings without false
     startMs + 20 * 60_000,
   )
   assert.equal(normalPred.placementWarning, null)
+})
+
+test('known_thickness_mm anchors early ETA, detects vertical off-center placement, auto-detects unstarted heat entry, and classifies 4 shaft sensors', () => {
+  assert.equal(displayThicknessToMm(1.0, 'F'), 25.4)
+  assert.equal(mmToDisplayThickness(25.4, 'F'), 1)
+  assert.equal(displayThicknessToMm(32, 'C'), 32)
+  assert.equal(mmToDisplayThickness(32, 'C'), 32)
+
+  const counterStart = Date.UTC(2026, 11, 14, 1, 0, 0)
+  const heatStart = counterStart + 10 * 60_000
+  const counterSnaps: Snapshot[] = []
+  for (let sec = 0; sec < 10 * 60; sec += 20) {
+    const tMs = counterStart + sec * 1000
+    counterSnaps.push({
+      source: 'ble',
+      device_id: 'ble-relay',
+      observed_at: new Date(tMs).toISOString(),
+      probes: [{ id: 'p1', name: 'Probe 1' }],
+      readings: [
+        makeReading('p1', 'food_core', null, 8.0, tMs),
+        makeReading('p1', 'ambient', null, 22.0, tMs),
+        makeReading('p1', 'internal_shaft', 0, 8.1, tMs),
+        makeReading('p1', 'internal_shaft', 1, 8.2, tMs),
+        makeReading('p1', 'internal_shaft', 2, 8.4, tMs),
+        makeReading('p1', 'internal_shaft', 3, 9.0, tMs),
+      ],
+    })
+  }
+
+  const fastCook = simulateTwoNodeCook({
+    startMs: heatStart,
+    durationMin: 12,
+    stepSec: 10,
+    core0: 8,
+    shell0: 10,
+    ambientFn: (min) => 190 - (190 - 22) * Math.exp(-min / 0.8),
+    alphaExt: 0.06,
+    alphaInt: 0.015,
+    betaInt: 0.24,
+    exposeOuterShaft: true,
+  })
+  const allSnaps = [...counterSnaps, ...fastCook.snapshots]
+  const checkMs = heatStart + 8 * 60_000
+  const observed = allSnaps.filter((s) => Date.parse(s.observed_at) <= checkMs)
+
+  const unstarted = predictProbe(
+    observed,
+    { id: 'p1', name: 'Salmon', food_type: 'salmon', target_temp_c: 62.78, prediction_started_at: null },
+    checkMs,
+  )
+  assert.equal(unstarted.state, 'not_started')
+  assert.ok(unstarted.detectedHeatStartMs !== null, 'should detect unstarted oven entry')
+  assert.ok(
+    Math.abs(unstarted.detectedHeatStartMs - heatStart) <= 40_000,
+    `detectedHeatStartMs should be within 40s of actual entry, delta=${(unstarted.detectedHeatStartMs - heatStart) / 1000}s`,
+  )
+  assert.equal(unstarted.shaftSensors.length, 4)
+  assert.deepEqual(
+    unstarted.shaftSensors.map((s) => s.zone),
+    ['submerged', 'submerged', 'submerged', 'exposed'],
+  )
+
+  const earlyMs = heatStart + 2 * 60_000
+  const earlyObserved = allSnaps.filter((s) => Date.parse(s.observed_at) <= earlyMs)
+  const thinPred = predictProbe(
+    earlyObserved,
+    {
+      id: 'p1', name: 'Thin', food_type: 'salmon', target_temp_c: 62.78,
+      known_thickness_mm: 18, prediction_started_at: new Date(heatStart).toISOString(),
+    },
+    earlyMs,
+  )
+  const thickPred = predictProbe(
+    earlyObserved,
+    {
+      id: 'p1', name: 'Thick', food_type: 'salmon', target_temp_c: 62.78,
+      known_thickness_mm: 42, prediction_started_at: new Date(heatStart).toISOString(),
+    },
+    earlyMs,
+  )
+  assert.ok(thinPred.remainingMs !== null && thickPred.remainingMs !== null)
+  assert.ok(thickPred.remainingMs > thinPred.remainingMs * 1.35)
+
+  const verticalOffCenter = predictProbe(
+    observed,
+    {
+      id: 'p1', name: 'Thick Cut Off-Center', food_type: 'salmon', target_temp_c: 62.78,
+      known_thickness_mm: 42, prediction_started_at: new Date(heatStart).toISOString(),
+    },
+    checkMs,
+  )
+  assert.equal(verticalOffCenter.placementWarning?.kind, 'off_center_vertical')
 })
