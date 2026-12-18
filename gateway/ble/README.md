@@ -40,13 +40,15 @@ is diagnostic output for the bench test. ThermIQ ingest will also require a
 sample UUID and an absolute measurement timestamp. Use an authorized capture
 and redact probe addresses before sharing it outside your own setup.
 
-## Run the decoder tests
+## Run the host unit tests
 
 From `gateway/ble`:
 
 ```sh
-c++ -std=c++11 -Wall -Wextra -Werror -I include src/cq60.cpp tests/cq60_test.cpp -o /tmp/cq60-test
-/tmp/cq60-test
+c++ -std=c++11 -Wall -Wextra -Werror -I include src/cq60.cpp tests/cq60_test.cpp -o /tmp/cq60-test && /tmp/cq60-test
+c++ -std=c++11 -Wall -Wextra -Werror -I include src/cq60.cpp src/relay_payload.cpp tests/relay_payload_test.cpp -o /tmp/relay-payload-test && /tmp/relay-payload-test
+c++ -std=c++11 -Wall -Wextra -Werror -I include tests/ota_test.cpp -o /tmp/ota-test && /tmp/ota-test
+python3 -m unittest -v tests/test_ota_push.py
 ```
 
 The tests use synthetic packets based on the published format. Protocol 5
@@ -95,3 +97,46 @@ the original sample ID and timestamp and use backoff. If the queue fills, the
 relay reports dropped readings and retains the older queued samples. Power
 loss or a reset clears the queue. Test Wi-Fi interruption and recovery on the
 physical board before relying on it during a cook.
+
+## Wireless OTA updates (port 8032)
+
+The relay targets (`m5stack-atom-relay` and `m5stack-atom-relay-rssi`) use a
+custom 4 MB Max-OTA partition table (`partitions_ota_4mb.csv`) that reclaims the
+unused 1.4 MB SPIFFS partition to provide two `1,984 KB` OTA slots (`app0` and
+`app1`). Flash the board over USB **once** to install this partition table and
+enable the authenticated HTTP OTA server on port `8032`.
+
+All future firmware updates can be pushed over Wi-Fi without a USB cable:
+
+```sh
+# 1. Rebuild the firmware binary locally
+pio run -e m5stack-atom-relay-rssi
+
+# 2. Check current version, active partition, and slot size
+python3 ota_push.py --host <relay-ip-or-mdns> --status-only
+
+# 3. Push the new firmware wirelessly and verify the partition switch
+python3 ota_push.py --host <relay-ip-or-mdns> --env m5stack-atom-relay-rssi
+```
+
+- **Authentication (fail-closed):** Both `GET /ota/status` and `POST /ota`
+  require `Authorization: Bearer <token>` verified in constant time. By default
+  this uses `RELAY_TOKEN` from `include/relay_config.hpp`; define
+  `THERMIQ_OTA_TOKEN` (32+ characters) in `include/relay_config.hpp` to use a
+  separate OTA secret. `ota_push.py` reads `THERMIQ_OTA_TOKEN` or
+  `THERMIQ_RELAY_TOKEN` from the environment, `--token-file`, or the local
+  gitignored `include/relay_config.hpp`.
+- **Safe flashing and rollback:** The OTA handler runs on an `8 KB` httpd stack
+  with a static `1 KB` receive buffer, pauses BLE scanning during flash writes
+  (resuming on error), and verifies ESP32 image magic (`0xE9`) and slot size.
+  When booted into `pending_verify`, the first-boot health check confirms the
+  image (`esp_ota_mark_app_valid_cancel_rollback`) after Wi-Fi connects and BLE
+  scanning starts, or rolls back automatically if unhealthy.
+- **Discovery:** On Wi-Fi connect, the relay advertises
+  `thermiq-atom-<efuse-id>.local` and `_thermiq-ota._tcp` over mDNS and prints
+  `{"status":"ota_ready",...}` once on USB serial.
+- **Hardware validation:** Verified on M5Stack ATOM Lite C008 (ESP32-PICO-D4):
+  USB flash of `partitions_ota_4mb.csv` + `m5stack-atom-relay-rssi` (`1,984 KB`
+  slots, `60.9%` flash used), HTTP `403` on unauthenticated `/ota/status`, and
+  live `1,215.7 KB` wireless OTA (`app0` -> `app1`) completing in ~24 seconds
+  with `ota_state=valid` confirmation.

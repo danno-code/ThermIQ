@@ -7,6 +7,26 @@
 
 namespace thermiq {
 
+bool ensureMdnsStarted(char* fqdnOut, std::size_t fqdnOutSize) {
+    static bool mdnsStarted = false;
+    static char relayName[32] = {0};
+    if (!relayName[0]) {
+        std::snprintf(relayName, sizeof(relayName), "thermiq-atom-%08lx",
+                      static_cast<unsigned long>(ESP.getEfuseMac() >> 16));
+    }
+    if (fqdnOut && fqdnOutSize > 0) {
+        std::snprintf(fqdnOut, fqdnOutSize, "%s.local", relayName);
+    }
+    if (!mdnsStarted) {
+        mdnsStarted = MDNS.begin(relayName);
+        if (!mdnsStarted) {
+            Serial.println("{\"status\":\"bonjour_init_failed\"}");
+            return false;
+        }
+    }
+    return true;
+}
+
 int BonjourTlsClient::connect(const char* host, uint16_t port, int32_t timeout) {
     const String original(host);
     String normalized = original;
@@ -17,16 +37,7 @@ int BonjourTlsClient::connect(const char* host, uint16_t port, int32_t timeout) 
 
     const String label = original.substring(0, original.length() - 6);
     if (label.isEmpty() || label.indexOf('.') >= 0) return 0;
-    if (!mdnsStarted) {
-        char relayName[32];
-        std::snprintf(relayName, sizeof(relayName), "thermiq-atom-%08lx",
-                      static_cast<unsigned long>(ESP.getEfuseMac() >> 16));
-        mdnsStarted = MDNS.begin(relayName);
-        if (!mdnsStarted) {
-            Serial.println("{\"status\":\"bonjour_init_failed\"}");
-            return 0;
-        }
-    }
+    if (!ensureMdnsStarted()) return 0;
 
     if (cachedHost != normalized || millis() - resolvedAt >= 60000) {
         cachedAddress = MDNS.queryHost(label, 2000);
