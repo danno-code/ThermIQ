@@ -95,12 +95,18 @@ Inspect captured logs and per-probe signal gaps with:
 python3 scripts/diagnose_raw_log.py --since 2m --raw --open
 ```
 
-## ATOM Lite bench scanner
+## ATOM Lite bench scanner and wireless OTA
 
-The [scanner project](../gateway/ble/README.md) builds for the M5Stack ATOM Lite
-C008. It listens for CQ60 protocol 5.x and prints decoded readings over USB.
-Follow its four-probe bench checklist, then build the Wi-Fi relay target with
-the server URL, relay token and trusted CA certificate.
+The [scanner and relay project](../gateway/ble/README.md) builds for the M5Stack
+ATOM Lite C008. It listens for CQ60 protocol 5.x and prints decoded readings
+over USB. Follow its four-probe bench checklist, then build the Wi-Fi relay
+target with the server URL, relay token and trusted CA certificate.
+
+After a one-time USB flash with the 4 MB Max-OTA partition table
+(`partitions_ota_4mb.csv`, `1,984 KB` per `app0`/`app1` slot), the relay serves
+authenticated wireless OTA updates on port `8032` using `gateway/ble/ota_push.py`.
+Verified on M5Stack ATOM Lite C008 hardware (HTTP `403` without Bearer auth,
+live `app0` -> `app1` wireless update confirmed with `ota_state=valid`).
 
 ## Direct Bluetooth from a Mac
 

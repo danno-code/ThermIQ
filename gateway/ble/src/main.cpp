@@ -10,8 +10,10 @@
 
 #ifdef THERMIQ_ENABLE_RELAY
 #include <HTTPClient.h>
+#include <ESPmDNS.h>
 #include <WiFi.h>
 #include "bonjour_tls_client.hpp"
+#include "ota_server.hpp"
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <sys/time.h>
@@ -130,6 +132,8 @@ void printEvent(const ScanEvent& event) {
 #else
 std::string pending;
 bool pendingSample = false;
+bool scanStarted = false;
+bool otaStarted = false;
 ScanEvent sample{};
 unsigned retrySeconds = 1;
 std::uint32_t retryStarted = 0;
@@ -258,11 +262,34 @@ void setup() {
     scan->setAdvertisedDeviceCallbacks(&scanner, true);
     scan->setMaxResults(0);
     const bool started = scan->start(0, nullptr, false);
+#ifdef THERMIQ_ENABLE_RELAY
+    scanStarted = started;
+#endif
     Serial.println(started ? "{\"status\":\"scanning\"}" : "{\"status\":\"scan_start_failed\"}");
 }
 
 void loop() {
 #ifdef THERMIQ_ENABLE_RELAY
+    const bool wifiConnected = (WiFi.status() == WL_CONNECTED);
+    if (wifiConnected && !otaStarted) {
+        char mdnsHost[48] = {0};
+        if (thermiq::ensureMdnsStarted(mdnsHost, sizeof(mdnsHost))) {
+            MDNS.addService("thermiq-ota", "tcp", THERMIQ_OTA_PORT);
+        }
+#ifdef THERMIQ_OTA_TOKEN
+        const char* otaToken = THERMIQ_OTA_TOKEN;
+#else
+        const char* otaToken = RELAY_TOKEN;
+#endif
+        if (thermiq::startOtaServer(otaToken, mdnsHost, THERMIQ_OTA_PORT)) {
+            otaStarted = true;
+            Serial.printf("{\"status\":\"ota_ready\",\"port\":%u,\"host\":\"%s\",\"ip\":\"%s\",\"version\":\"%s\"}\n",
+                          unsigned(THERMIQ_OTA_PORT), mdnsHost,
+                          WiFi.localIP().toString().c_str(), THERMIQ_FW_VERSION);
+        }
+    }
+    thermiq::pollOtaHealth(wifiConnected, scanStarted);
+
     bool uploaded = false;
     if (events) {
         const auto lost = dropped.exchange(0);
