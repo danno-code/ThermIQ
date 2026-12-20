@@ -433,13 +433,9 @@ fun RollingTemperatureChart(
             }
         }
 
-        if (isScroll) {
-            val scrollAnchor = computeScrollAnchorMs(nowMs, rawEntries.map { it.points }, anchorNow)
-            rawEntries.forEach { entry ->
-                plotSeries.add(entry.copy(points = toRelativeSeriesData(entry.points, scrollAnchor)))
-            }
-        } else {
-            plotSeries.addAll(rawEntries)
+        val scrollAnchor = computeScrollAnchorMs(nowMs, rawEntries.map { it.points }, anchorNow)
+        rawEntries.forEach { entry ->
+            plotSeries.add(entry.copy(points = toRelativeSeriesData(entry.points, scrollAnchor)))
         }
     }
 
@@ -449,24 +445,14 @@ fun RollingTemperatureChart(
         0L
     }
 
-    val allDataTimes = plotSeries.flatMap { s -> s.points.mapNotNull { pt -> pt.value?.let { pt.timestampMs } } }
     val xMin: Long
     val xMax: Long
-    when {
-        isPrediction -> {
-            xMin = predStartMs
-            xMax = max(predStartMs + 60_000L, predEndMs)
-        }
-        isScroll -> {
-            xMin = -selectedWindow.durationMs
-            xMax = 0L
-        }
-        else -> {
-            val minT = allDataTimes.minOrNull() ?: (nowMs - selectedWindow.durationMs)
-            val maxT = allDataTimes.maxOrNull() ?: nowMs
-            xMin = minT
-            xMax = max(minT + 1_000L, maxT)
-        }
+    if (isPrediction) {
+        xMin = predStartMs
+        xMax = max(predStartMs + 60_000L, predEndMs)
+    } else {
+        xMin = -selectedWindow.durationMs
+        xMax = 0L
     }
     val xSpan = max(1L, xMax - xMin).toDouble()
 

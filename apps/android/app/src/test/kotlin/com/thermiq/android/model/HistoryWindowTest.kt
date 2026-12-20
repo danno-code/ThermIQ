@@ -18,6 +18,9 @@ class HistoryWindowTest {
         assertEquals(300, HISTORY_WINDOWS.first().windowSeconds)
         assertEquals(86_400, HISTORY_WINDOWS.last().windowSeconds)
         assertEquals("10m", findHistoryWindow("unknown").id)
+        assertEquals(listOf(ChartMode.SCROLLING, ChartMode.PREDICTION), ChartMode.entries)
+        assertEquals(ChartMode.SCROLLING, ChartMode.fromId("standard"))
+        assertEquals(ChartMode.PREDICTION, ChartMode.fromId("prediction"))
     }
 
     @Test

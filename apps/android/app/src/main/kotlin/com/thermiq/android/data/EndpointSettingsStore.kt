@@ -13,7 +13,7 @@ data class EndpointConfig(
     val unit: TemperatureUnit = TemperatureUnit.F,
     val debugMode: Boolean = false,
     val collapsedProbeIds: Set<String> = emptySet(),
-    val chartMode: ChartMode = ChartMode.STANDARD,
+    val chartMode: ChartMode = ChartMode.SCROLLING,
     val chartWindowId: String = DEFAULT_HISTORY_WINDOW_ID,
 )
 
@@ -49,7 +49,7 @@ class SharedPreferencesEndpointStore(
         unit = TemperatureUnit.F,
         debugMode = false,
         collapsedProbeIds = emptySet(),
-        chartMode = ChartMode.STANDARD,
+        chartMode = ChartMode.SCROLLING,
         chartWindowId = DEFAULT_HISTORY_WINDOW_ID,
     )
 

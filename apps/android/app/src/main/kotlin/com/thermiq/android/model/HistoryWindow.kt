@@ -14,14 +14,13 @@ import kotlin.math.roundToLong
 import kotlinx.serialization.Serializable
 
 enum class ChartMode(val id: String, val label: String) {
-    STANDARD("standard", "Standard"),
     SCROLLING("scroll", "Scrolling"),
     PREDICTION("prediction", "Prediction"),
     ;
 
     companion object {
         fun fromId(raw: String?): ChartMode =
-            entries.firstOrNull { it.id == raw } ?: STANDARD
+            entries.firstOrNull { it.id == raw } ?: SCROLLING
     }
 }
 
