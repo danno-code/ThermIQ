@@ -5,13 +5,17 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.thermiq.android.data.EndpointConfig
 import com.thermiq.android.data.EndpointSettingsRepository
+import com.thermiq.android.model.ChartMode
 import com.thermiq.android.model.CookSessionDto
+import com.thermiq.android.model.HistoryWindowOption
 import com.thermiq.android.model.ProbePreferenceDto
 import com.thermiq.android.model.ProbePredictionPatch
 import com.thermiq.android.model.PublicActiveCook
 import com.thermiq.android.model.TelemetrySnapshot
 import com.thermiq.android.model.TemperatureUnit
-import com.thermiq.android.model.parseUtcInstant
+import com.thermiq.android.model.findHistoryWindow
+import com.thermiq.android.model.mergeHistoryWindow
+import com.thermiq.android.model.recordSnapshot
 import com.thermiq.android.network.CandidateAttempt
 import com.thermiq.android.network.ConnectedServer
 import com.thermiq.android.network.ConnectionTier
@@ -20,6 +24,14 @@ import com.thermiq.android.network.EndpointNormalizer
 import com.thermiq.android.network.ReadOnlyServerException
 import com.thermiq.android.network.ServerDiscoveryClient
 import com.thermiq.android.network.ThermIqApiClient
+import com.thermiq.android.prediction.PREDICTION_HISTORY_WINDOW_MS
+import com.thermiq.android.prediction.PREDICTION_REFIT_INTERVAL_MS
+import com.thermiq.android.prediction.PredictionFit
+import com.thermiq.android.prediction.ProbePrediction
+import com.thermiq.android.prediction.computePredictionHistorySeconds
+import com.thermiq.android.prediction.computePredictionWindow
+import com.thermiq.android.prediction.predictProbe
+import kotlin.math.max
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -30,9 +42,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-enum class ChartChannel {
-    FOOD_CORE,
-    AMBIENT,
+sealed interface ChartChannel {
+    data object FoodCore : ChartChannel
+    data object Ambient : ChartChannel
+    data class ShaftProfile(val probeId: String) : ChartChannel
 }
 
 sealed interface ConnectionUiState {
@@ -50,7 +63,6 @@ data class TimingConfig(
     val internalUpgradeIntervalMs: Long = 30_000L,
     val maxConsecutiveFailures: Int = 2,
     val metadataEveryNPolls: Int = 2,
-    val maxHistorySamples: Int = 180,
 )
 
 data class DashboardUiState(
@@ -59,7 +71,12 @@ data class DashboardUiState(
     val statusMessage: String? = null,
     val snapshot: TelemetrySnapshot? = null,
     val rollingHistory: List<TelemetrySnapshot> = emptyList(),
-    val chartChannel: ChartChannel = ChartChannel.FOOD_CORE,
+    val serverHistorySnapshots: List<TelemetrySnapshot> = emptyList(),
+    val serverBucketSeconds: Int = 2,
+    val serverHistoryVersion: Int = 0,
+    val chartChannel: ChartChannel = ChartChannel.FoodCore,
+    val predictionFit: PredictionFit? = null,
+    val predictionsByProbe: Map<String, ProbePrediction> = emptyMap(),
     val publicActiveCook: PublicActiveCook? = null,
     val sessions: List<CookSessionDto> = emptyList(),
     val endpointConfig: EndpointConfig,
@@ -82,6 +99,12 @@ data class DashboardUiState(
 
     val collapsedProbeIds: Set<String>
         get() = endpointConfig.collapsedProbeIds
+
+    val chartMode: ChartMode
+        get() = endpointConfig.chartMode
+
+    val chartWindow: HistoryWindowOption
+        get() = findHistoryWindow(endpointConfig.chartWindowId)
 }
 
 class ThermIqViewModel(
@@ -101,9 +124,15 @@ class ThermIqViewModel(
     val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
 
     private var monitorJob: Job? = null
+    private var historyFetchJob: Job? = null
     private var consecutiveFailures = 0
     private var pollCounter = 0
     private var lastUpgradeProbeElapsedMs = 0L
+
+    private var fetchedBaseUrl: String? = null
+    private var fetchedFeedKey: String? = null
+    private var fetchedWindowSeconds: Int = 0
+    private var fetchedIncludeShaft: Boolean = false
 
     init {
         if (autoStart) {
@@ -122,6 +151,7 @@ class ThermIqViewModel(
         consecutiveFailures = 0
         pollCounter = 0
         lastUpgradeProbeElapsedMs = 0L
+        resetHistoryFetchTracking()
         _uiState.update {
             it.copy(
                 connectionState = ConnectionUiState.Discovering,
@@ -163,8 +193,43 @@ class ThermIqViewModel(
         _uiState.update { it.copy(endpointConfig = updated) }
     }
 
+    fun setChartMode(mode: ChartMode) {
+        val updated = _uiState.value.endpointConfig.copy(chartMode = mode)
+        settingsRepository.save(updated)
+        _uiState.update { it.copy(endpointConfig = updated) }
+        val state = _uiState.value
+        val server = state.connectedServer
+        val snapshot = state.snapshot
+        val nowMs = System.currentTimeMillis()
+        if (server != null && snapshot != null) {
+            scheduleHistoryBackfillIfNeeded(server, snapshot, nowMs)
+        }
+        if (snapshot != null) {
+            maybeRefitPredictions(nowMs, force = false)
+        }
+    }
+
+    fun setChartWindow(windowId: String) {
+        val option = findHistoryWindow(windowId)
+        val updated = _uiState.value.endpointConfig.copy(chartWindowId = option.id)
+        settingsRepository.save(updated)
+        _uiState.update { it.copy(endpointConfig = updated) }
+        val state = _uiState.value
+        val server = state.connectedServer
+        val snapshot = state.snapshot
+        if (server != null && snapshot != null) {
+            scheduleHistoryBackfillIfNeeded(server, snapshot, System.currentTimeMillis())
+        }
+    }
+
     fun setChartChannel(channel: ChartChannel) {
         _uiState.update { it.copy(chartChannel = channel) }
+        val state = _uiState.value
+        val server = state.connectedServer
+        val snapshot = state.snapshot
+        if (channel is ChartChannel.ShaftProfile && server != null && snapshot != null) {
+            scheduleHistoryBackfillIfNeeded(server, snapshot, System.currentTimeMillis())
+        }
     }
 
     fun clearActionFeedback() {
@@ -177,10 +242,15 @@ class ThermIqViewModel(
             externalUrl = externalUrl.trim(),
         )
         settingsRepository.save(updated)
+        resetHistoryFetchTracking()
         _uiState.update {
             it.copy(
                 endpointConfig = updated,
                 rollingHistory = emptyList(),
+                serverHistorySnapshots = emptyList(),
+                serverHistoryVersion = 0,
+                predictionFit = null,
+                predictionsByProbe = emptyMap(),
                 snapshot = null,
                 publicActiveCook = null,
                 sessions = emptyList(),
@@ -197,12 +267,19 @@ class ThermIqViewModel(
             unit = current.unit,
             debugMode = current.debugMode,
             collapsedProbeIds = current.collapsedProbeIds,
+            chartMode = current.chartMode,
+            chartWindowId = current.chartWindowId,
         )
         settingsRepository.save(defaults)
+        resetHistoryFetchTracking()
         _uiState.update {
             it.copy(
                 endpointConfig = defaults,
                 rollingHistory = emptyList(),
+                serverHistorySnapshots = emptyList(),
+                serverHistoryVersion = 0,
+                predictionFit = null,
+                predictionsByProbe = emptyMap(),
                 snapshot = null,
                 publicActiveCook = null,
                 sessions = emptyList(),
@@ -295,6 +372,15 @@ class ThermIqViewModel(
         }
     }
 
+    fun startAllProbesOnHeat() {
+        val probeIds = _uiState.value.snapshot?.probes?.map { it.id }.orEmpty()
+        if (probeIds.isEmpty()) return
+        runOwnerAction("All probes marked on heat") { server ->
+            apiClient.startPredictionsForProbes(server, probeIds)
+            refreshSnapshotNow(server)
+        }
+    }
+
     fun clearProbeOnHeat(probeId: String) {
         runOwnerAction("Heat start cleared") { server ->
             apiClient.updateProbePrediction(
@@ -365,15 +451,168 @@ class ThermIqViewModel(
         }
     }
 
+    private fun resetHistoryFetchTracking() {
+        historyFetchJob?.cancel()
+        historyFetchJob = null
+        fetchedBaseUrl = null
+        fetchedFeedKey = null
+        fetchedWindowSeconds = 0
+        fetchedIncludeShaft = false
+    }
+
+    private data class HistoryFetchPlan(
+        val feedKey: String,
+        val windowSeconds: Int,
+        val includeShaft: Boolean,
+    )
+
+    private fun computeHistoryFetchPlan(
+        state: DashboardUiState,
+        snapshot: TelemetrySnapshot,
+        nowMs: Long,
+    ): HistoryFetchPlan {
+        val feedKey = "${snapshot.source}:${snapshot.device_id}"
+        val hasActiveTargets = snapshot.probes.any {
+            it.prediction_started_at != null || it.target_temp_c != null
+        }
+        val activeShaftProfile = (state.chartChannel as? ChartChannel.ShaftProfile)?.let { req ->
+            snapshot.probes.any { it.id == req.probeId }
+        } == true
+        val needsShaft = state.chartMode == ChartMode.PREDICTION || hasActiveTargets || activeShaftProfile
+        val predictionSeconds = if (needsShaft) computePredictionHistorySeconds(snapshot.probes, nowMs) else 0
+        val selectedSeconds = state.chartWindow.windowSeconds
+        val windowSeconds = when {
+            state.chartMode == ChartMode.PREDICTION -> predictionSeconds
+            needsShaft -> max(selectedSeconds, predictionSeconds)
+            else -> selectedSeconds
+        }
+        return HistoryFetchPlan(
+            feedKey = feedKey,
+            windowSeconds = windowSeconds,
+            includeShaft = needsShaft,
+        )
+    }
+
+    private fun needsBackfillFetch(server: ConnectedServer, plan: HistoryFetchPlan): Boolean {
+        if (fetchedBaseUrl != server.baseUrl || fetchedFeedKey != plan.feedKey) return true
+        if (plan.windowSeconds > fetchedWindowSeconds) return true
+        if (plan.includeShaft && !fetchedIncludeShaft) return true
+        return false
+    }
+
+    internal suspend fun ensureHistoryBackfill(
+        server: ConnectedServer,
+        snapshot: TelemetrySnapshot,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val plan = computeHistoryFetchPlan(_uiState.value, snapshot, nowMs)
+        if (!needsBackfillFetch(server, plan)) return
+        try {
+            val history = apiClient.fetchTelemetryHistory(
+                baseUrl = server.baseUrl,
+                windowSeconds = plan.windowSeconds,
+                includeShaft = plan.includeShaft,
+            )
+            fetchedBaseUrl = server.baseUrl
+            fetchedFeedKey = plan.feedKey
+            fetchedWindowSeconds = plan.windowSeconds
+            fetchedIncludeShaft = plan.includeShaft
+            _uiState.update { state ->
+                state.copy(
+                    serverHistorySnapshots = history.snapshots,
+                    serverBucketSeconds = history.bucket_seconds.coerceAtLeast(1),
+                    serverHistoryVersion = state.serverHistoryVersion + 1,
+                )
+            }
+            maybeRefitPredictions(nowMs, force = true)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Keep live telemetry streaming if history backfill fails temporarily.
+        }
+    }
+
+    private fun scheduleHistoryBackfillIfNeeded(
+        server: ConnectedServer,
+        snapshot: TelemetrySnapshot,
+        nowMs: Long,
+    ) {
+        val plan = computeHistoryFetchPlan(_uiState.value, snapshot, nowMs)
+        if (!needsBackfillFetch(server, plan)) return
+        historyFetchJob?.cancel()
+        historyFetchJob = viewModelScope.launch {
+            ensureHistoryBackfill(server, snapshot, nowMs)
+        }
+    }
+
+    private fun buildPredictionConfigKey(snapshot: TelemetrySnapshot): String {
+        val feedKey = "${snapshot.source}:${snapshot.device_id}"
+        val probesPart = snapshot.probes.joinToString(",") { p ->
+            "${p.id}:${p.name}:${p.food_type.orEmpty()}:${p.target_temp_c ?: ""}:${p.target_ambient_c ?: ""}:${p.known_thickness_mm ?: ""}:${p.prediction_started_at.orEmpty()}"
+        }
+        return "$feedKey|$probesPart"
+    }
+
+    internal fun maybeRefitPredictions(nowMs: Long, force: Boolean = false) {
+        val state = _uiState.value
+        val snapshot = state.snapshot ?: return
+        val probes = snapshot.probes
+        if (probes.isEmpty()) {
+            if (state.predictionFit != null) {
+                _uiState.update { it.copy(predictionFit = null, predictionsByProbe = emptyMap()) }
+            }
+            return
+        }
+
+        val configKey = buildPredictionConfigKey(snapshot)
+        val existing = state.predictionFit
+        val shouldRefit = force ||
+            existing == null ||
+            existing.configKey != configKey ||
+            existing.serverHistoryVersion != state.serverHistoryVersion ||
+            nowMs - existing.fitTimeMs >= PREDICTION_REFIT_INTERVAL_MS
+
+        if (!shouldRefit) return
+
+        val sourceHistory = mergeHistoryWindow(
+            serverSnapshots = state.serverHistorySnapshots,
+            liveHistory = state.rollingHistory,
+            windowMs = PREDICTION_HISTORY_WINDOW_MS,
+            nowMs = nowMs,
+            maxPoints = 900,
+        ).snapshots
+
+        val predictions = probes.map { probe ->
+            predictProbe(sourceHistory, probe, nowMs)
+        }
+        val window = computePredictionWindow(predictions, nowMs)
+        val nextFit = PredictionFit(
+            fitTimeMs = nowMs,
+            predictions = predictions,
+            window = window,
+            configKey = configKey,
+            serverHistoryVersion = state.serverHistoryVersion,
+        )
+        _uiState.update {
+            it.copy(
+                predictionFit = nextFit,
+                predictionsByProbe = predictions.associateBy { pred -> pred.probeId },
+            )
+        }
+    }
+
     private suspend fun refreshSnapshotNow(server: ConnectedServer) {
+        val nowMs = System.currentTimeMillis()
         val snapshot = apiClient.fetchTelemetry(server.baseUrl)
         _uiState.update { state ->
             state.copy(
                 snapshot = snapshot,
-                rollingHistory = appendSnapshot(state.rollingHistory, snapshot, timing.maxHistorySamples),
+                rollingHistory = recordSnapshot(state.rollingHistory, snapshot),
                 isStale = false,
             )
         }
+        ensureHistoryBackfill(server, snapshot, nowMs)
+        maybeRefitPredictions(nowMs, force = true)
     }
 
     private suspend fun runMonitorLoop() {
@@ -408,6 +647,7 @@ class ThermIqViewModel(
                 if (upgraded != null) {
                     consecutiveFailures = 0
                     pollCounter = 0
+                    resetHistoryFetchTracking()
                     _uiState.update {
                         it.copy(
                             connectionState = ConnectionUiState.Connected(upgraded),
@@ -459,6 +699,9 @@ class ThermIqViewModel(
                     lastUpgradeProbeElapsedMs = System.currentTimeMillis()
                 }
                 val isFailover = previousServer != null && previousServer.baseUrl != result.server.baseUrl
+                if (isFailover) {
+                    resetHistoryFetchTracking()
+                }
                 _uiState.update {
                     it.copy(
                         connectionState = ConnectionUiState.Connected(result.server),
@@ -496,6 +739,7 @@ class ThermIqViewModel(
 
     internal suspend fun pollOnce(server: ConnectedServer): Boolean {
         return try {
+            val nowMs = System.currentTimeMillis()
             val snapshot = apiClient.fetchTelemetry(server.baseUrl)
             pollCounter += 1
             val shouldFetchMetadata = pollCounter == 1 ||
@@ -519,18 +763,23 @@ class ThermIqViewModel(
             }
 
             _uiState.update { state ->
+                val resolvedChannel = when (val ch = state.chartChannel) {
+                    is ChartChannel.ShaftProfile -> {
+                        if (snapshot.probes.any { it.id == ch.probeId }) ch else ChartChannel.FoodCore
+                    }
+                    else -> ch
+                }
                 state.copy(
                     snapshot = snapshot,
-                    rollingHistory = appendSnapshot(
-                        state.rollingHistory,
-                        snapshot,
-                        timing.maxHistorySamples,
-                    ),
+                    rollingHistory = recordSnapshot(state.rollingHistory, snapshot),
+                    chartChannel = resolvedChannel,
                     publicActiveCook = nextPublicCook,
                     sessions = nextSessions,
                     isStale = false,
                 )
             }
+            ensureHistoryBackfill(server, snapshot, nowMs)
+            maybeRefitPredictions(nowMs, force = false)
             true
         } catch (error: CancellationException) {
             throw error
@@ -546,21 +795,6 @@ class ThermIqViewModel(
     }
 
     companion object {
-        fun appendSnapshot(
-            history: List<TelemetrySnapshot>,
-            next: TelemetrySnapshot,
-            maxSamples: Int,
-        ): List<TelemetrySnapshot> {
-            val existingIndex = history.indexOfLast { it.observed_at == next.observed_at }
-            val updated = if (existingIndex >= 0) {
-                history.toMutableList().apply { set(existingIndex, next) }
-            } else {
-                history + next
-            }
-            val sorted = updated.sortedBy { parseUtcInstant(it.observed_at)?.toEpochMilli() ?: Long.MIN_VALUE }
-            return if (sorted.size > maxSamples) sorted.takeLast(maxSamples) else sorted
-        }
-
         fun factory(
             settingsRepository: EndpointSettingsRepository,
             discoveryClient: ServerDiscoveryClient = ServerDiscoveryClient(),

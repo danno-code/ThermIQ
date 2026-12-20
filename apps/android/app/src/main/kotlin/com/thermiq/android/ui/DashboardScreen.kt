@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.thermiq.android.model.ChartMode
 import com.thermiq.android.model.CookSessionDto
 import com.thermiq.android.model.ProbeInfo
 import com.thermiq.android.model.PublicActiveCook
@@ -71,13 +72,19 @@ import com.thermiq.android.model.formatTargetTemperature
 import com.thermiq.android.model.formatTemperature
 import com.thermiq.android.model.hasStartedOnHeat
 import com.thermiq.android.network.ConnectionTier
+import com.thermiq.android.prediction.ProbePrediction
+import com.thermiq.android.prediction.ProbePredictionStatus
+import com.thermiq.android.prediction.formatPredictionSummary
 import com.thermiq.android.ui.theme.ThermIqColors
 
 @Composable
 fun DashboardScreen(
     state: DashboardUiState,
     onUnitChange: (TemperatureUnit) -> Unit,
+    onChartModeChange: (ChartMode) -> Unit,
+    onChartWindowChange: (String) -> Unit,
     onChartChannelChange: (ChartChannel) -> Unit,
+    onStartAllOnHeat: () -> Unit,
     onReconnect: () -> Unit,
     onDebugModeChange: (Boolean) -> Unit,
     onToggleProbeCollapsed: (String) -> Unit,
@@ -292,6 +299,7 @@ fun DashboardScreen(
                                 debugMode = state.debugMode,
                                 collapsed = probe.id in state.collapsedProbeIds,
                                 actionBusy = state.isActionBusy,
+                                prediction = state.predictionsByProbe[probe.id],
                                 onToggleCollapsed = { onToggleProbeCollapsed(probe.id) },
                                 onEditTarget = { targetProbe = probe },
                                 onStartOnHeat = { onStartProbeOnHeat(probe.id) },
@@ -304,13 +312,23 @@ fun DashboardScreen(
             }
 
             // Rolling temperature chart
-            if (state.rollingHistory.isNotEmpty()) {
+            if (state.rollingHistory.isNotEmpty() || state.serverHistorySnapshots.isNotEmpty()) {
                 item {
                     RollingTemperatureChart(
-                        history = state.rollingHistory,
+                        liveHistory = state.rollingHistory,
+                        serverHistory = state.serverHistorySnapshots,
+                        serverBucketSeconds = state.serverBucketSeconds,
+                        mode = state.chartMode,
+                        selectedWindow = state.chartWindow,
                         channel = state.chartChannel,
                         unit = state.endpointConfig.unit,
+                        readOnly = state.isReadOnly,
+                        predictionFit = state.predictionFit,
+                        actionBusy = state.isActionBusy,
+                        onModeChange = onChartModeChange,
+                        onWindowChange = onChartWindowChange,
                         onChannelChange = onChartChannelChange,
+                        onStartAllOnHeat = onStartAllOnHeat,
                     )
                 }
             }
@@ -553,6 +571,7 @@ private fun ProbeCard(
     debugMode: Boolean,
     collapsed: Boolean,
     actionBusy: Boolean,
+    prediction: ProbePrediction?,
     onToggleCollapsed: () -> Unit,
     onEditTarget: () -> Unit,
     onStartOnHeat: () -> Unit,
@@ -624,7 +643,18 @@ private fun ProbeCard(
                                 )
                             }
                         }
-                        if (collapsed && probe.target_temp_c != null) {
+                        if (collapsed && prediction != null && (
+                                prediction.state == ProbePredictionStatus.ESTIMATED ||
+                                    prediction.state == ProbePredictionStatus.REACHED ||
+                                    prediction.state == ProbePredictionStatus.RESTING
+                                )
+                        ) {
+                            Text(
+                                text = formatPredictionSummary(prediction, unit),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ThermIqColors.TealText,
+                            )
+                        } else if (collapsed && probe.target_temp_c != null) {
                             Text(
                                 text = "→ ${formatTargetTemperature(probe.target_temp_c, unit)}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -792,6 +822,23 @@ private fun ProbeCard(
                                 text = "On heat · $startedTimeLabel",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ThermIqColors.TealText,
+                            )
+                        }
+                        if (prediction != null && probe.target_temp_c != null) {
+                            Text(
+                                text = "ETA: ${formatPredictionSummary(prediction, unit)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when (prediction.state) {
+                                    ProbePredictionStatus.ESTIMATED,
+                                    ProbePredictionStatus.REACHED,
+                                    ProbePredictionStatus.RESTING,
+                                    -> ThermIqColors.TealText
+                                    ProbePredictionStatus.UNREACHABLE,
+                                    ProbePredictionStatus.STALLED,
+                                    -> ThermIqColors.AmberText
+                                    else -> ThermIqColors.TextSecondary
+                                },
+                                fontWeight = FontWeight.Medium,
                             )
                         }
                     }

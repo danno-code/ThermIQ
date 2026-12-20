@@ -88,6 +88,11 @@ data class StartSessionRequest(
 )
 
 @Serializable
+data class ProbePredictionStartRequest(
+    val probe_ids: List<String>,
+)
+
+@Serializable
 data class ProbePredictionUpdateRequest(
     val food_type: String? = null,
     val target_temp_c: Double? = null,

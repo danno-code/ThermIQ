@@ -2,6 +2,7 @@ package com.thermiq.android.ui
 
 import com.thermiq.android.data.EndpointConfig
 import com.thermiq.android.data.InMemoryEndpointSettingsRepository
+import com.thermiq.android.model.ChartMode
 import com.thermiq.android.model.ProbeInfo
 import com.thermiq.android.model.ProbePredictionPatch
 import com.thermiq.android.model.SensorReading
@@ -200,6 +201,7 @@ class TelemetryAndFailoverTest {
         internalServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"read_only":false}"""))
         internalServer.enqueue(MockResponse().setResponseCode(200).setBody(twoProbeTelemetryJson("2026-12-20T21:00:00Z")))
         internalServer.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        internalServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"snapshots":[],"bucket_seconds":2,"window_seconds":600}"""))
 
         val server = vm.performDiscovery(null)
         assertNotNull(server)
@@ -215,7 +217,7 @@ class TelemetryAndFailoverTest {
         assertEquals(setOf("probe-1"), vm.uiState.value.collapsedProbeIds)
         assertEquals(setOf("probe-1"), repo.load().collapsedProbeIds)
 
-        // Survives subsequent telemetry refresh
+        // Survives subsequent telemetry refresh (history already cached)
         internalServer.enqueue(MockResponse().setResponseCode(200).setBody(twoProbeTelemetryJson("2026-12-20T21:00:02Z")))
         internalServer.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         assertTrue(vm.pollOnce(server!!))
@@ -252,8 +254,10 @@ class TelemetryAndFailoverTest {
         internalServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"read_only":false}"""))
         internalServer.enqueue(MockResponse().setResponseCode(200).setBody(twoProbeTelemetryJson("2026-12-20T21:00:00Z")))
         internalServer.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        internalServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"snapshots":[],"bucket_seconds":2,"window_seconds":600}"""))
         assertNotNull(vm.performDiscovery(null))
-        // Drain discovery requests
+        // Drain discovery requests (access, telemetry, sessions, history)
+        internalServer.takeRequest()
         internalServer.takeRequest()
         internalServer.takeRequest()
         internalServer.takeRequest()
@@ -311,22 +315,81 @@ class TelemetryAndFailoverTest {
         awaitRequest(internalServer)
         awaitNotBusy(vm)
 
+        // 3b. Start all probes on heat
+        internalServer.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        internalServer.enqueue(MockResponse().setResponseCode(200).setBody(twoProbeTelemetryJson("2026-12-20T21:00:07Z")))
+        vm.startAllProbesOnHeat()
+        val allStartReq = awaitRequest(internalServer)
+        assertEquals("POST", allStartReq.method)
+        assertEquals("/api/v1/probes/predictions/start", allStartReq.path)
+        assertEquals("""{"probe_ids":["probe-1","probe-2"]}""", allStartReq.body.readUtf8())
+        awaitRequest(internalServer)
+        awaitNotBusy(vm)
+
         // 4. Fail over to external read-only and verify on-heat/target calls are blocked
         internalServer.enqueue(MockResponse().setResponseCode(503))
         externalServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"read_only":true}"""))
         externalServer.enqueue(MockResponse().setResponseCode(200).setBody(twoProbeTelemetryJson("2026-12-20T21:00:08Z")))
         externalServer.enqueue(MockResponse().setResponseCode(200).setBody("null"))
+        externalServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"snapshots":[],"bucket_seconds":2,"window_seconds":600}"""))
         val ext = vm.performDiscovery(vm.uiState.value.connectedServer)
         assertNotNull(ext)
         assertTrue(vm.uiState.value.isReadOnly)
 
         val beforeExtCount = externalServer.requestCount
         vm.startProbeOnHeat("probe-1")
+        vm.startAllProbesOnHeat()
         vm.clearProbeOnHeat("probe-1")
         vm.updateProbeTarget("probe-1", "steak", 54.44, 176.67, true)
         testDispatcher.scheduler.advanceUntilIdle()
         assertEquals(beforeExtCount, externalServer.requestCount)
         assertEquals("Action unavailable in external read-only mode.", vm.uiState.value.actionFeedback)
+    }
+
+    @Test
+    fun historyBackfillFetchesLargerWindowAndPredictionModeRequestsShaftOnExternal() = runTest {
+        val externalUrl = externalServer.url("").toString().trimEnd('/')
+        val repo = InMemoryEndpointSettingsRepository(
+            EndpointConfig(
+                internalHostsText = "",
+                externalUrl = externalUrl,
+                unit = TemperatureUnit.F,
+            ),
+        )
+        val vm = ThermIqViewModel(
+            settingsRepository = repo,
+            discoveryClient = ServerDiscoveryClient(internalTimeoutMs = 250L, externalTimeoutMs = 400L),
+            apiClient = ThermIqApiClient(requestTimeoutMs = 400L),
+            autoStart = false,
+        )
+
+        externalServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"read_only":true}"""))
+        externalServer.enqueue(MockResponse().setResponseCode(200).setBody(twoProbeTelemetryJson("2026-12-20T21:00:00Z")))
+        externalServer.enqueue(MockResponse().setResponseCode(200).setBody("null"))
+        externalServer.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"snapshots":[${twoProbeTelemetryJson("2026-12-20T20:55:00Z")}],"bucket_seconds":2,"window_seconds":600}""",
+            ),
+        )
+        assertNotNull(vm.performDiscovery(null))
+        assertEquals(1, vm.uiState.value.serverHistorySnapshots.size)
+
+        // Drain initial 4 requests
+        repeat(4) { externalServer.takeRequest() }
+
+        // Expand window to 24h -> triggers fetch with window_seconds=86400
+        externalServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"snapshots":[],"bucket_seconds":128,"window_seconds":86400}"""))
+        vm.setChartWindow("24h")
+        val hist24h = awaitRequest(externalServer)
+        assertEquals("/api/v1/telemetry/history?window_seconds=86400", hist24h.path)
+        assertEquals("24h", vm.uiState.value.chartWindow.id)
+
+        // Switch to Prediction mode -> triggers fetch with include_shaft=true
+        externalServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"snapshots":[],"bucket_seconds":2,"window_seconds":600}"""))
+        vm.setChartMode(ChartMode.PREDICTION)
+        val predHist = awaitRequest(externalServer)
+        assertEquals("/api/v1/telemetry/history?window_seconds=600&include_shaft=true", predHist.path)
+        assertEquals(ChartMode.PREDICTION, vm.uiState.value.chartMode)
     }
 
     private fun awaitRequest(server: MockWebServer, timeoutMs: Long = 5_000L): RecordedRequest {
@@ -378,6 +441,7 @@ class TelemetryAndFailoverTest {
         internalServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"read_only":false}"""))
         internalServer.enqueue(MockResponse().setResponseCode(200).setBody(sampleTelemetryJson("2026-12-20T21:00:00Z", 55.0)))
         internalServer.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        internalServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"snapshots":[],"bucket_seconds":2,"window_seconds":600}"""))
 
         val connected = vm.performDiscovery(previousServer = null)
         assertNotNull(connected)
@@ -397,6 +461,7 @@ class TelemetryAndFailoverTest {
         externalServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"read_only":true}"""))
         externalServer.enqueue(MockResponse().setResponseCode(200).setBody(sampleTelemetryJson("2026-12-20T21:00:04Z", 56.5)))
         externalServer.enqueue(MockResponse().setResponseCode(200).setBody("null"))
+        externalServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"snapshots":[],"bucket_seconds":2,"window_seconds":600}"""))
 
         val failover = vm.performDiscovery(previousServer = connected)
         assertNotNull(failover)

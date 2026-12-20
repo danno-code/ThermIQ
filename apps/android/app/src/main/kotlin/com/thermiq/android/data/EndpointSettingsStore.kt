@@ -2,7 +2,10 @@ package com.thermiq.android.data
 
 import android.content.Context
 import com.thermiq.android.BuildConfig
+import com.thermiq.android.model.ChartMode
+import com.thermiq.android.model.DEFAULT_HISTORY_WINDOW_ID
 import com.thermiq.android.model.TemperatureUnit
+import com.thermiq.android.model.findHistoryWindow
 
 data class EndpointConfig(
     val internalHostsText: String,
@@ -10,6 +13,8 @@ data class EndpointConfig(
     val unit: TemperatureUnit = TemperatureUnit.F,
     val debugMode: Boolean = false,
     val collapsedProbeIds: Set<String> = emptySet(),
+    val chartMode: ChartMode = ChartMode.STANDARD,
+    val chartWindowId: String = DEFAULT_HISTORY_WINDOW_ID,
 )
 
 interface EndpointSettingsRepository {
@@ -44,6 +49,8 @@ class SharedPreferencesEndpointStore(
         unit = TemperatureUnit.F,
         debugMode = false,
         collapsedProbeIds = emptySet(),
+        chartMode = ChartMode.STANDARD,
+        chartWindowId = DEFAULT_HISTORY_WINDOW_ID,
     )
 
     override fun load(): EndpointConfig {
@@ -53,6 +60,8 @@ class SharedPreferencesEndpointStore(
         val storedUnit = prefs.getString(KEY_UNIT, null)
         val debugMode = prefs.getBoolean(KEY_DEBUG_MODE, false)
         val collapsedProbes = prefs.getStringSet(KEY_COLLAPSED_PROBES, null)?.toSet() ?: emptySet()
+        val chartMode = ChartMode.fromId(prefs.getString(KEY_CHART_MODE, null))
+        val chartWindowId = findHistoryWindow(prefs.getString(KEY_CHART_WINDOW_ID, null)).id
 
         val unit = when (storedUnit) {
             TemperatureUnit.C.name -> TemperatureUnit.C
@@ -65,6 +74,8 @@ class SharedPreferencesEndpointStore(
             unit = unit,
             debugMode = debugMode,
             collapsedProbeIds = collapsedProbes,
+            chartMode = chartMode,
+            chartWindowId = chartWindowId,
         )
     }
 
@@ -75,6 +86,8 @@ class SharedPreferencesEndpointStore(
             .putString(KEY_UNIT, config.unit.name)
             .putBoolean(KEY_DEBUG_MODE, config.debugMode)
             .putStringSet(KEY_COLLAPSED_PROBES, config.collapsedProbeIds.toSet())
+            .putString(KEY_CHART_MODE, config.chartMode.id)
+            .putString(KEY_CHART_WINDOW_ID, config.chartWindowId)
             .apply()
     }
 
@@ -85,5 +98,7 @@ class SharedPreferencesEndpointStore(
         private const val KEY_UNIT = "temperature_unit"
         private const val KEY_DEBUG_MODE = "debug_mode"
         private const val KEY_COLLAPSED_PROBES = "collapsed_probes"
+        private const val KEY_CHART_MODE = "chart_mode"
+        private const val KEY_CHART_WINDOW_ID = "chart_window_id"
     }
 }

@@ -1,0 +1,133 @@
+package com.thermiq.android.model
+
+import java.time.Instant
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HistoryWindowTest {
+    private val baseMs = Instant.parse("2026-12-20T20:00:00Z").toEpochMilli()
+
+    @Test
+    fun historyWindowsMatchAll13WebDurations() {
+        assertEquals(
+            listOf("5m", "10m", "20m", "30m", "45m", "1h", "2h", "3h", "4h", "5h", "6h", "12h", "24h"),
+            HISTORY_WINDOWS.map { it.id },
+        )
+        assertEquals(300, HISTORY_WINDOWS.first().windowSeconds)
+        assertEquals(86_400, HISTORY_WINDOWS.last().windowSeconds)
+        assertEquals("10m", findHistoryWindow("unknown").id)
+    }
+
+    @Test
+    fun recordSnapshotRetains30mFullCadenceBucketsOlderAndEvictsPast24h() {
+        val newestMs = baseMs + 25L * 60L * 60_000L
+        var history = emptyList<TelemetrySnapshot>()
+
+        // Older than 24h -> evicted
+        history = recordSnapshot(history, snap(baseMs, 20.0))
+        // 2h ago (two samples inside same 30s bucket -> only first retained)
+        val oldMs = newestMs - 2L * 60L * 60_000L
+        val oldBucketStart = (oldMs / 30_000L) * 30_000L
+        history = recordSnapshot(history, snap(oldBucketStart + 2_000L, 40.0))
+        history = recordSnapshot(history, snap(oldBucketStart + 10_000L, 41.0))
+        // Inside last 30m (both retained at full 2s cadence)
+        history = recordSnapshot(history, snap(newestMs - 60_000L, 60.0))
+        history = recordSnapshot(history, snap(newestMs - 58_000L, 60.5))
+        history = recordSnapshot(history, snap(newestMs, 61.0))
+
+        val timestamps = history.map { parseUtcInstant(it.observed_at)!!.toEpochMilli() }
+        assertTrue(baseMs !in timestamps)
+        assertTrue(oldBucketStart + 2_000L in timestamps)
+        assertTrue(oldBucketStart + 10_000L !in timestamps)
+        assertTrue(newestMs - 60_000L in timestamps)
+        assertTrue(newestMs - 58_000L in timestamps)
+        assertEquals(newestMs, timestamps.last())
+    }
+
+    @Test
+    fun mergeHistoryWindowDeduplicatesAndDownsamplesKeepingLatest() {
+        val serverSnaps = (0 until 10).map { i -> snap(baseMs + i * 2_000L, 50.0 + i) }
+        val liveSnaps = listOf(
+            snap(baseMs + 9 * 2_000L, 99.0),
+            snap(baseMs + 10 * 2_000L, 100.0),
+        )
+        val merged = mergeHistoryWindow(
+            serverSnapshots = serverSnaps,
+            liveHistory = liveSnaps,
+            windowMs = 60_000L,
+            nowMs = baseMs + 10 * 2_000L,
+            maxPoints = 5,
+        )
+        assertTrue(merged.stride > 1)
+        assertEquals(100.0, merged.snapshots.last().readings.first().temperature_c!!, 0.01)
+
+        val exact = mergeHistoryWindow(
+            serverSnapshots = serverSnaps,
+            liveHistory = liveSnaps,
+            windowMs = 60_000L,
+            nowMs = baseMs + 10 * 2_000L,
+            maxPoints = 50,
+        )
+        assertEquals(11, exact.snapshots.size)
+        // Live snapshot overrides server snapshot at identical timestamp
+        assertEquals(99.0, exact.snapshots[9].readings.first().temperature_c!!, 0.01)
+    }
+
+    @Test
+    fun buildProbeSeriesDataInsertsBreaksOnMissingAndDropoutGaps() {
+        val snaps = listOf(
+            snap(baseMs, 50.0, quality = "valid"),
+            snap(baseMs + 2_000L, null, quality = "missing"),
+            snap(baseMs + 4_000L, 51.0, quality = "valid"),
+            // Large dropout gap (> 10s for simulator)
+            snap(baseMs + 30_000L, 55.0, quality = "valid"),
+        )
+        val series = buildProbeSeriesData(
+            snapshots = snaps,
+            probeId = "probe-1",
+            sensorType = "food_core",
+            unit = TemperatureUnit.C,
+        )
+        assertEquals(50.0, series[0].value!!, 0.01)
+        assertNull(series[1].value)
+        assertEquals(51.0, series[2].value!!, 0.01)
+        assertNull(series[3].value)
+        assertEquals(55.0, series[4].value!!, 0.01)
+    }
+
+    @Test
+    fun relativeOffsetAndAxisTickFormatCorrectly() {
+        assertEquals("now", formatRelativeOffset(0L))
+        assertEquals("-30s", formatRelativeOffset(-30_000L))
+        assertEquals("-5m", formatRelativeOffset(-5L * 60_000L))
+        assertEquals("-1h 30m", formatRelativeOffset(-90L * 60_000L))
+        assertEquals("20:00", formatRelativeAxisTick(0L, baseMs) { "20:00" })
+        assertEquals("-10m", formatRelativeAxisTick(-10L * 60_000L, baseMs) { "20:00" })
+    }
+
+    private fun snap(
+        epochMs: Long,
+        tempC: Double?,
+        quality: String = "valid",
+    ): TelemetrySnapshot {
+        val iso = Instant.ofEpochMilli(epochMs).toString()
+        return TelemetrySnapshot(
+            source = "simulator",
+            device_id = "sim-device",
+            observed_at = iso,
+            probes = listOf(ProbeInfo(id = "probe-1", name = "Probe 1")),
+            readings = listOf(
+                SensorReading(
+                    probe_id = "probe-1",
+                    sensor_id = "probe-1-core",
+                    sensor_type = "food_core",
+                    temperature_c = tempC,
+                    measured_at = iso,
+                    quality = quality,
+                ),
+            ),
+        )
+    }
+}

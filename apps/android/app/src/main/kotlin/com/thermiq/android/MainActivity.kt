@@ -28,7 +28,10 @@ class MainActivity : ComponentActivity() {
                 DashboardScreen(
                     state = uiState,
                     onUnitChange = vm::setUnit,
+                    onChartModeChange = vm::setChartMode,
+                    onChartWindowChange = vm::setChartWindow,
                     onChartChannelChange = vm::setChartChannel,
+                    onStartAllOnHeat = vm::startAllProbesOnHeat,
                     onReconnect = vm::reconnectNow,
                     onDebugModeChange = vm::setDebugMode,
                     onToggleProbeCollapsed = vm::toggleProbeCollapsed,
