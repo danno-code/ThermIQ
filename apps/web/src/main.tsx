@@ -143,6 +143,24 @@ function App() {
     applyProbePredictionState([body])
   }
 
+  async function updateAllProbesCookerTemp(targetAmbientC: number | null) {
+    const probes = state.status === 'ready' ? state.snapshot.probes : []
+    if (probes.length === 0) return
+    const results = await Promise.all(probes.map(async (p) => {
+      const response = await fetch(`/api/v1/probes/${encodeURIComponent(p.id)}/prediction`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target_ambient_c: targetAmbientC }),
+      })
+      const body = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(typeof body.detail === 'string' ? body.detail : 'Could not update cooker temperature.')
+      }
+      return body
+    }))
+    applyProbePredictionState(results)
+  }
+
   async function startAllOnHeat() {
     const ids = (state.status === 'ready' ? state.snapshot.probes : []).map((p) => p.id)
     if (ids.length === 0) return
@@ -333,7 +351,9 @@ function App() {
                       unit={unit}
                       readOnly={access !== 'owner'}
                       prediction={predictions[probe.id]}
+                      probeCount={snapshot.probes.length}
                       onUpdate={updateProbePrediction}
+                      onUpdateAllCooker={snapshot.probes.length > 1 ? updateAllProbesCookerTemp : undefined}
                     />
                   </article>
                 )

@@ -3,9 +3,34 @@ import { FOOD_CATEGORIES, FOOD_PROFILES, getFoodProfile, type FoodTypeId } from 
 import {
   celsiusToDisplay, displayThicknessToMm, displayToCelsius,
   formatPredictionSummary, formatThicknessEstimate, mmToDisplayThickness,
-  type ProbePrediction, type ShaftSensorStatus,
+  type ProbePlacementWarning, type ProbePrediction, type ShaftSensorStatus,
 } from './prediction.ts'
 import type { ProbeInfo, Unit } from './telemetry.ts'
+
+function placementDismissStorageKey(
+  probeId: string,
+  startedAt: string | null | undefined,
+  kind: ProbePlacementWarning['kind'],
+): string {
+  return `thermiq.dismissedPlacement.${probeId}.${startedAt ?? 'idle'}.${kind}`
+}
+
+function readDismissedPlacement(key: string): boolean {
+  try {
+    return window.localStorage.getItem(key) === 'item_size'
+  } catch {
+    return false
+  }
+}
+
+function writeDismissedPlacement(key: string, dismissed: boolean) {
+  try {
+    if (dismissed) window.localStorage.setItem(key, 'item_size')
+    else window.localStorage.removeItem(key)
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
 
 export type ProbePredictionPayload = {
   food_type?: string | null
@@ -46,22 +71,28 @@ export default function ProbePredictionControl({
   unit,
   readOnly,
   prediction,
+  probeCount = 1,
   onUpdate,
+  onUpdateAllCooker,
 }: {
   probe: ProbeInfo
   unit: Unit
   readOnly: boolean
   prediction?: ProbePrediction
+  probeCount?: number
   onUpdate: (probeId: string, payload: ProbePredictionPayload) => Promise<void>
+  onUpdateAllCooker?: (targetAmbientC: number | null) => Promise<void>
 }) {
   const activeProfile = getFoodProfile(probe.food_type)
   const [targetDraft, setTargetDraft] = useState(() => formatTempInput(probe.target_temp_c, unit))
   const [editingTarget, setEditingTarget] = useState(false)
   const [cookerDraft, setCookerDraft] = useState(() => formatTempInput(probe.target_ambient_c, unit))
   const [editingCooker, setEditingCooker] = useState(false)
+  const [pendingCookerC, setPendingCookerC] = useState<number | null | undefined>(undefined)
   const [thicknessDraft, setThicknessDraft] = useState(() => formatThicknessInput(probe.known_thickness_mm, unit))
   const [editingThickness, setEditingThickness] = useState(false)
   const [dismissedDetectedMs, setDismissedDetectedMs] = useState<number | null>(null)
+  const [dismissedWarnings, setDismissedWarnings] = useState<Record<string, boolean>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -72,10 +103,14 @@ export default function ProbePredictionControl({
   }, [editingTarget, probe.target_temp_c, unit])
 
   useEffect(() => {
-    if (!editingCooker) {
+    if (!editingCooker && pendingCookerC === undefined) {
       setCookerDraft(formatTempInput(probe.target_ambient_c, unit))
     }
-  }, [editingCooker, probe.target_ambient_c, unit])
+  }, [editingCooker, pendingCookerC, probe.target_ambient_c, unit])
+
+  useEffect(() => {
+    setPendingCookerC(undefined)
+  }, [probe.prediction_started_at])
 
   useEffect(() => {
     if (!editingThickness) {
@@ -171,12 +206,70 @@ export default function ProbePredictionControl({
     })
   }
 
+  function parseCookerDraft(rawText: string): { ok: true; valueC: number | null } | { ok: false } {
+    const trimmed = rawText.trim()
+    const nextC = trimmed === '' ? null : displayToCelsius(Number(trimmed), unit)
+    if (trimmed !== '' && (nextC === null || !Number.isFinite(nextC) || nextC < -100 || nextC > 1000)) {
+      setError('Enter a valid cooker temperature or leave blank for Auto.')
+      return { ok: false }
+    }
+    return { ok: true, valueC: nextC }
+  }
+
+  function valuesMatch(a: number | null | undefined, b: number | null | undefined): boolean {
+    const na = a ?? null
+    const nb = b ?? null
+    return na === nb || (na !== null && nb !== null && Math.abs(na - nb) < 0.05)
+  }
+
+  async function stageOrCommitCooker(rawText: string) {
+    const parsed = parseCookerDraft(rawText)
+    if (!parsed.ok) return
+    if (valuesMatch(parsed.valueC, probe.target_ambient_c)) {
+      setPendingCookerC(undefined)
+      setError('')
+      return
+    }
+    if (hasStarted) {
+      setError('')
+      setPendingCookerC(parsed.valueC)
+      return
+    }
+    await commitTempField(rawText, 'target_ambient_c', probe.target_ambient_c, () => {
+      setCookerDraft(formatTempInput(probe.target_ambient_c, unit))
+    })
+  }
+
+  async function confirmPendingCooker(applyAll: boolean) {
+    if (pendingCookerC === undefined) return
+    const nextC = pendingCookerC
+    setBusy(true)
+    setError('')
+    try {
+      if (applyAll && onUpdateAllCooker) {
+        await onUpdateAllCooker(nextC)
+      } else {
+        await onUpdate(probe.id, { target_ambient_c: nextC })
+      }
+      setPendingCookerC(undefined)
+      setCookerDraft(formatTempInput(nextC, unit))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update cooker temperature.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function cancelPendingCooker() {
+    setPendingCookerC(undefined)
+    setCookerDraft(formatTempInput(probe.target_ambient_c, unit))
+    setError('')
+  }
+
   async function handleCookerSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setEditingCooker(false)
-    await commitTempField(cookerDraft, 'target_ambient_c', probe.target_ambient_c, () => {
-      setCookerDraft(formatTempInput(probe.target_ambient_c, unit))
-    })
+    await stageOrCommitCooker(cookerDraft)
   }
 
   async function handleThicknessSubmit(event: FormEvent<HTMLFormElement>) {
@@ -196,9 +289,7 @@ export default function ProbePredictionControl({
   async function handleClearCooker() {
     setCookerDraft('')
     setEditingCooker(false)
-    await commitTempField('', 'target_ambient_c', probe.target_ambient_c, () => {
-      setCookerDraft(formatTempInput(probe.target_ambient_c, unit))
-    })
+    await stageOrCommitCooker('')
   }
 
   async function handleClearThickness() {
@@ -265,9 +356,37 @@ export default function ProbePredictionControl({
   const shaftSensors = prediction?.shaftSensors ?? []
   const hasActiveShaftGradient = shaftSensors.some((s) => s.zone === 'submerged' || s.zone === 'exposed')
   const submergedCount = shaftSensors.filter((s) => s.zone === 'submerged').length
+  const exposureWarning = prediction?.exposureWarning ?? null
+  const exposedIndexSet = new Set(exposureWarning?.exposedIndices ?? [])
 
   const thickness = prediction?.thicknessEstimate ?? null
   const placementWarning = hasStarted ? (prediction?.placementWarning ?? null) : null
+  const isCriticalPlacement = placementWarning?.kind === 'shallow_insertion'
+  const warningDismissKey = placementWarning && !isCriticalPlacement
+    ? placementDismissStorageKey(probe.id, probe.prediction_started_at, placementWarning.kind)
+    : null
+  const isPlacementDismissed = warningDismissKey !== null
+    && (dismissedWarnings[warningDismissKey] ?? readDismissedPlacement(warningDismissKey))
+
+  function setPlacementDismissed(key: string, dismissed: boolean) {
+    writeDismissedPlacement(key, dismissed)
+    setDismissedWarnings((prev) => ({ ...prev, [key]: dismissed }))
+  }
+
+  const showCriticalExposure = exposureWarning !== null || isCriticalPlacement
+  const exposureHeadline = exposureWarning?.message ?? placementWarning?.message ?? 'Insert probe deeper'
+  const exposureDetail = exposureWarning?.detail
+    ?? 'Internal shaft sensors are exposed to cooker heat. Only the ambient tip is rated for cooker temperatures — push the probe past the insertion line.'
+  const exposureTempLabel = exposureWarning
+    ? `${celsiusToDisplay(exposureWarning.maxExposedTempC, unit)}°${unit}`
+    : null
+
+  const pendingCookerLabel = pendingCookerC === undefined
+    ? null
+    : pendingCookerC === null
+      ? 'Auto'
+      : `${celsiusToDisplay(pendingCookerC, unit)}°${unit}`
+
   const showThicknessRow = hasStarted
     && prediction?.state !== 'removed'
     && prediction?.state !== 'unavailable'
@@ -288,15 +407,27 @@ export default function ProbePredictionControl({
               {shaftSensors.map((sensor) => (
                 <span
                   key={sensor.index}
-                  className={`shaft-dot shaft-${sensor.zone}`}
+                  className={`shaft-dot ${exposedIndexSet.has(sensor.index) ? 'shaft-danger' : `shaft-${sensor.zone}`}`}
                 />
               ))}
               <span className="shaft-handle" />
             </span>
-            <span className="shaft-summary">
-              {hasActiveShaftGradient ? `${submergedCount}/4 in food` : 'tip → S4'}
+            <span className={`shaft-summary${showCriticalExposure ? ' shaft-summary-danger' : ''}`}>
+              {showCriticalExposure
+                ? `${submergedCount}/4 in food · EXPOSED`
+                : hasActiveShaftGradient ? `${submergedCount}/4 in food` : 'tip → S4'}
             </span>
           </span>
+        </div>
+      )}
+
+      {showCriticalExposure && (
+        <div className="probe-exposure-alert" role="alert">
+          <div className="probe-exposure-title">
+            <span aria-hidden="true">⚠</span>
+            <strong>{exposureHeadline}{exposureTempLabel ? ` (${exposureTempLabel})` : ''}</strong>
+          </div>
+          <p className="probe-exposure-body">{exposureDetail}</p>
         </div>
       )}
 
@@ -373,6 +504,43 @@ export default function ProbePredictionControl({
             </span>
           )}
         </label>
+        {!readOnly && pendingCookerLabel !== null && (
+          <div className="cooker-confirm-box" role="status">
+            <span>Change cooker to <strong>{pendingCookerLabel}</strong>?</span>
+            <div className="cooker-confirm-actions">
+              <button
+                type="button"
+                className="compact-btn heat-start-btn"
+                disabled={busy}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => void confirmPendingCooker(false)}
+              >
+                Confirm
+              </button>
+              {onUpdateAllCooker && probeCount > 1 && (
+                <button
+                  type="button"
+                  className="compact-btn"
+                  disabled={busy}
+                  title={`Apply ${pendingCookerLabel} to all ${probeCount} probes`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => void confirmPendingCooker(true)}
+                >
+                  All {probeCount}
+                </button>
+              )}
+              <button
+                type="button"
+                className="compact-btn"
+                disabled={busy}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={cancelPendingCooker}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
       </form>
 
       <form className="probe-target-row" onSubmit={(event) => void handleCookerSubmit(event)}>
@@ -397,9 +565,7 @@ export default function ProbePredictionControl({
                 onChange={(event) => setCookerDraft(event.target.value)}
                 onBlur={() => {
                   setEditingCooker(false)
-                  void commitTempField(cookerDraft, 'target_ambient_c', probe.target_ambient_c, () => {
-                    setCookerDraft(formatTempInput(probe.target_ambient_c, unit))
-                  })
+                  void stageOrCommitCooker(cookerDraft)
                 }}
               />
               {(hasCooker || cookerDraft.trim() !== '') && (
@@ -418,6 +584,43 @@ export default function ProbePredictionControl({
             </span>
           )}
         </label>
+        {!readOnly && pendingCookerLabel !== null && (
+          <div className="cooker-confirm-box" role="status">
+            <span>Change cooker to <strong>{pendingCookerLabel}</strong>?</span>
+            <div className="cooker-confirm-actions">
+              <button
+                type="button"
+                className="compact-btn heat-start-btn"
+                disabled={busy}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => void confirmPendingCooker(false)}
+              >
+                Confirm
+              </button>
+              {onUpdateAllCooker && probeCount > 1 && (
+                <button
+                  type="button"
+                  className="compact-btn"
+                  disabled={busy}
+                  title={`Apply ${pendingCookerLabel} to all ${probeCount} probes`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => void confirmPendingCooker(true)}
+                >
+                  All {probeCount}
+                </button>
+              )}
+              <button
+                type="button"
+                className="compact-btn"
+                disabled={busy}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={cancelPendingCooker}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
       </form>
 
       <form className="probe-target-row" onSubmit={(event) => void handleThicknessSubmit(event)}>
@@ -463,6 +666,43 @@ export default function ProbePredictionControl({
             </span>
           )}
         </label>
+        {!readOnly && pendingCookerLabel !== null && (
+          <div className="cooker-confirm-box" role="status">
+            <span>Change cooker to <strong>{pendingCookerLabel}</strong>?</span>
+            <div className="cooker-confirm-actions">
+              <button
+                type="button"
+                className="compact-btn heat-start-btn"
+                disabled={busy}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => void confirmPendingCooker(false)}
+              >
+                Confirm
+              </button>
+              {onUpdateAllCooker && probeCount > 1 && (
+                <button
+                  type="button"
+                  className="compact-btn"
+                  disabled={busy}
+                  title={`Apply ${pendingCookerLabel} to all ${probeCount} probes`}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => void confirmPendingCooker(true)}
+                >
+                  All {probeCount}
+                </button>
+              )}
+              <button
+                type="button"
+                className="compact-btn"
+                disabled={busy}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={cancelPendingCooker}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
       </form>
 
       {detectedHeatMs !== null && !readOnly && (
@@ -534,11 +774,44 @@ export default function ProbePredictionControl({
         )}
       </div>
 
-      {placementWarning && (
-        <p className="probe-placement-warning" role="status" title={placementWarning.detail}>
-          <span aria-hidden="true">⚠ </span>
-          {placementWarning.message}
-        </p>
+      {placementWarning && !isCriticalPlacement && (
+        isPlacementDismissed ? (
+          <div className="probe-placement-dismissed">
+            <span>
+              {placementWarning.kind === 'past_center'
+                ? 'Tip past center OK (item size)'
+                : 'Placement notice dismissed'}
+            </span>
+            {!readOnly && warningDismissKey && (
+              <button
+                type="button"
+                className="compact-btn placement-restore-btn"
+                onClick={() => setPlacementDismissed(warningDismissKey, false)}
+              >
+                Show
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="probe-placement-warning" role="status" title={placementWarning.detail}>
+            <span className="probe-placement-text">
+              <span aria-hidden="true">⚠ </span>
+              {placementWarning.message}
+            </span>
+            {!readOnly && warningDismissKey && (
+              <button
+                type="button"
+                className="compact-btn placement-dismiss-btn"
+                title={placementWarning.kind === 'past_center'
+                  ? 'Dismiss because the item being cooked is small'
+                  : 'Dismiss placement warning'}
+                onClick={() => setPlacementDismissed(warningDismissKey, true)}
+              >
+                {placementWarning.kind === 'past_center' ? 'OK · item size' : 'Dismiss'}
+              </button>
+            )}
+          </div>
+        )
       )}
 
       {showThicknessRow && (

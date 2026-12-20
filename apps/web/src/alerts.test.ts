@@ -29,6 +29,7 @@ function makePred(overrides: Partial<ProbePrediction> = {}): ProbePrediction {
     shaftSensors: [],
     thicknessEstimate: null,
     placementWarning: null,
+    exposureWarning: null,
     points: [],
     ambient: predictAmbient([], now),
     ...overrides,

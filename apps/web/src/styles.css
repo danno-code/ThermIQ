@@ -61,9 +61,24 @@ dl .core { display: block; margin-bottom: 20px; }
 .shaft-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .shaft-dot.shaft-submerged { background: #67ddc7; box-shadow: 0 0 5px rgba(103, 221, 199, 0.55); }
 .shaft-dot.shaft-exposed { background: transparent; border: 1.8px solid #ffbe76; }
+.shaft-dot.shaft-danger { background: #ff4d4f; border: 1.8px solid #ffd4d4; box-shadow: 0 0 8px rgba(255, 77, 79, 0.85); }
 .shaft-dot.shaft-ambient_eq { background: #6d8296; }
 .shaft-dot.shaft-missing { background: transparent; border: 1.5px dashed #4d5e6f; }
 .shaft-summary { font-size: 0.8rem; color: #9ff4e3; font-variant-numeric: tabular-nums; }
+.shaft-summary.shaft-summary-danger { color: #ff8c8e; font-weight: 700; }
+.probe-exposure-alert { padding: 10px 12px; border: 2px solid #ff5252; border-left: 6px solid #ff3b30; border-radius: 8px; background: rgba(156, 26, 26, 0.42); color: #fff1f1; box-shadow: 0 0 0 1px rgba(255, 82, 82, 0.25), 0 4px 16px rgba(255, 59, 48, 0.22); animation: exposure-pulse 2.2s ease-in-out infinite; }
+.probe-exposure-title { display: flex; align-items: flex-start; gap: 6px; font-size: 0.9rem; line-height: 1.3; letter-spacing: 0.01em; }
+.probe-exposure-body { margin: 4px 0 0; font-size: 0.8rem; line-height: 1.38; color: #ffd9d9; }
+@keyframes exposure-pulse {
+  0%, 100% { box-shadow: 0 0 0 1px rgba(255, 82, 82, 0.25), 0 4px 16px rgba(255, 59, 48, 0.22); }
+  50% { box-shadow: 0 0 0 3px rgba(255, 82, 82, 0.42), 0 4px 20px rgba(255, 59, 48, 0.36); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .probe-exposure-alert { animation: none; }
+}
+.cooker-confirm-box { display: grid; gap: 6px; margin-top: 6px; padding: 8px 10px; border: 1px solid #4e8c7e; border-radius: 7px; background: rgba(41, 73, 65, 0.34); font-size: 0.83rem; color: #e2fbf5; }
+.cooker-confirm-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.cooker-confirm-actions .compact-btn { flex: 1 1 auto; text-align: center; }
 .heat-detected-box { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 6px 8px; border-radius: 7px; border: 1px solid #487b70; background: rgba(41, 73, 65, 0.28); font-size: 0.83rem; color: #c9f7ec; }
 .probe-target-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #c0cbd6; font-size: 0.9rem; }
 .probe-target-input-group { display: inline-flex; align-items: center; gap: 6px; }
@@ -81,7 +96,18 @@ dl .core { display: block; margin-bottom: 20px; }
 .probe-thickness-value { color: #f2f5f8; font-weight: 600; font-variant-numeric: tabular-nums; }
 .probe-thickness-value.confidence-low { color: #b1bfcd; font-weight: 500; }
 .probe-thickness-pending { color: #9fb0c0; font-size: 0.84rem; }
-.probe-placement-warning { margin: 0; padding: 5px 8px; border: 1px solid #b57a45; border-radius: 6px; background: rgba(217, 138, 67, 0.14); color: #ffd9ad; font-size: 0.82rem; line-height: 1.35; }
+.probe-placement-warning { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 8px; margin: 0; padding: 7px 9px; border: 1px solid #b57a45; border-radius: 6px; background: rgba(217, 138, 67, 0.14); color: #ffd9ad; font-size: 0.82rem; line-height: 1.35; }
+.probe-placement-text { flex: 1 1 140px; }
+.placement-dismiss-btn { border-color: #b57a45; color: #ffe4c4; background: rgba(217, 138, 67, 0.12); white-space: nowrap; }
+.placement-dismiss-btn:hover:not(:disabled) { background: rgba(217, 138, 67, 0.28); }
+.probe-placement-dismissed { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; border-radius: 6px; border: 1px dashed #3d4f60; font-size: 0.78rem; color: #9fb0c0; }
+.placement-restore-btn { min-height: 26px; padding: 2px 8px; font-size: 0.75rem; color: #c0cbd6; }
+@media (max-width: 640px) {
+  .compact-btn { min-height: 40px; padding: 6px 12px; }
+  .placement-restore-btn { min-height: 36px; padding: 4px 10px; }
+  .probe-target-input-group input { min-height: 40px; width: 84px; }
+  .probe-food-select { min-height: 40px; max-width: 58vw; }
+}
 .prediction-eta { margin: 0; font-size: 0.88rem; color: #b1bfcd; font-variant-numeric: tabular-nums; }
 .prediction-eta-active { color: #67ddc7; font-weight: 600; }
 .prediction-eta-reached { color: #9ff4e3; font-weight: 600; }

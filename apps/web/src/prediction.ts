@@ -60,6 +60,18 @@ export type ThicknessEstimate = {
 
 export type ProbePlacementWarning = {
   kind: 'past_center' | 'shallow_insertion' | 'off_center_vertical'
+  severity?: 'advisory' | 'critical'
+  message: string
+  detail: string
+}
+
+export type ShaftExposureWarning = {
+  /** 0-based indices of exposed internal shaft sensors (0 = tip .. 3 = outer/handle end). */
+  exposedIndices: number[]
+  /** Highest measured temperature (°C) among exposed internal shaft sensors. */
+  maxExposedTempC: number
+  /** Current cooker ambient temperature (°C). */
+  ambientC: number
   message: string
   detail: string
 }
@@ -95,6 +107,7 @@ export type ProbePrediction = {
   shaftSensors: ShaftSensorStatus[]
   thicknessEstimate: ThicknessEstimate | null
   placementWarning: ProbePlacementWarning | null
+  exposureWarning: ShaftExposureWarning | null
   points: [number, number][]
   ambient: AmbientPrediction
 }
@@ -306,6 +319,111 @@ export function detectProbeRemoved(
     return true
   }
   return false
+}
+
+/**
+ * Detect when a probe whose core is still at/above target (e.g. during carryover heating)
+ * has already been pulled from a hot cooker to rest. Prevents the UI from staying stuck on
+ * "Target reached" for 4–6 minutes waiting for carryover to drop back below target.
+ */
+export function detectPulledForRest(
+  ambientSamples: SamplePoint[],
+  currentCoreC: number,
+  targetTempC: number,
+  fitTimeMs: number,
+): boolean {
+  if (currentCoreC < targetTempC || ambientSamples.length < 3) return false
+  const latestAmb = ambientSamples[ambientSamples.length - 1]
+  if (fitTimeMs - latestAmb.t > PREDICTION_STALE_LIMIT_MS) return false
+
+  let maxAmb = ambientSamples[0].v
+  for (const s of ambientSamples) {
+    if (s.v > maxAmb) maxAmb = s.v
+  }
+  // Only evaluate pull-for-rest for cooks run in a meaningfully hotter cooker.
+  if (maxAmb < Math.max(currentCoreC, targetTempC) + 25) return false
+
+  const dropFromPeakC = maxAmb - latestAmb.v
+  const pulledOut = dropFromPeakC >= 28 || latestAmb.v < currentCoreC + 10
+  if (!pulledOut) return false
+
+  // Ignore momentary oven-door checks that are already rebounding rapidly toward peak.
+  const recentAmb = ambientSamples.filter((s) => s.t >= latestAmb.t - 90_000)
+  if (recentAmb.length >= 3 && theilSenSlopePerMin(recentAmb) > 3.0) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Immediately flag exposed internal shaft sensors in a hot cooker — independent of whether
+ * "On heat" has been clicked or core rise has begun — because CQ60 internal shaft sensors
+ * are not rated for full cooker ambient temperatures (only the ambient handle sensor is).
+ */
+export function detectShaftExposure(
+  shaftSensors: ShaftSensorStatus[],
+  ambientSamples: SamplePoint[],
+  currentCoreC: number | null,
+  currentAmbC: number | null,
+  fitTimeMs: number,
+  profile: FoodProfile,
+): ShaftExposureWarning | null {
+  if (shaftSensors.length === 0 || currentAmbC === null) return null
+  if (ambientSamples.length > 0) {
+    const latestAmb = ambientSamples[ambientSamples.length - 1]
+    if (fitTimeMs - latestAmb.t > PREDICTION_STALE_LIMIT_MS) return null
+    let maxAmb = ambientSamples[0].v
+    for (const s of ambientSamples) {
+      if (s.v > maxAmb) maxAmb = s.v
+    }
+    // Skip during post-pull counter rest while the handle is rapidly cooling down.
+    if (currentCoreC !== null && maxAmb > currentCoreC + 30 && latestAmb.v < maxAmb - 28) {
+      return null
+    }
+  }
+
+  // Only trigger in hot cooker environments (>= 93°C / ~200°F) meaningfully above core.
+  const minHotAmbientC = 93
+  if (currentAmbC < minHotAmbientC) return null
+  if (currentCoreC !== null && currentAmbC - currentCoreC < 30) return null
+
+  const exposedIndices: number[] = []
+  let maxExposedTempC = -Infinity
+  let anySafeSubmerged = false
+
+  for (const sensor of shaftSensors) {
+    if (sensor.tempC === null || sensor.zone === 'missing') continue
+    const isOuter = sensor.index === 3
+    const highTempDanger = sensor.tempC >= (isOuter ? 110 : 102)
+    const ratio = currentCoreC !== null && currentAmbC - currentCoreC > 10
+      ? (sensor.tempC - currentCoreC) / (currentAmbC - currentCoreC)
+      : null
+    const ratioThreshold = isOuter ? Math.max(0.72, profile.maxSubmergedRatio + 0.08) : profile.maxSubmergedRatio
+    const exposedInHeat = highTempDanger || (ratio !== null && ratio > ratioThreshold && sensor.tempC >= 70)
+    if (exposedInHeat) {
+      exposedIndices.push(sensor.index)
+      if (sensor.tempC > maxExposedTempC) maxExposedTempC = sensor.tempC
+    } else if (sensor.zone === 'submerged') {
+      anySafeSubmerged = true
+    }
+  }
+
+  // Require at least one submerged sensor (food-inserted probe) OR very hot shaft temps (>=108°C)
+  // so an unused probe sitting empty in a warm preheating oven doesn't trigger unless truly baking.
+  if (exposedIndices.length === 0) return null
+  if (!anySafeSubmerged && maxExposedTempC < 108) return null
+
+  const labels = exposedIndices.map((i) => `S${i + 1}`).join(', ')
+  const plural = exposedIndices.length > 1
+  return {
+    exposedIndices,
+    maxExposedTempC,
+    ambientC: currentAmbC,
+    message: plural
+      ? `Insert probe deeper — ${labels} exposed to cooker heat`
+      : `Insert probe deeper — ${labels} exposed to cooker heat`,
+    detail: `Internal shaft sensor${plural ? 's' : ''} (${labels}) are reading hot cooker air instead of food. Only the ambient tip is rated for cooker temperatures — push the probe past the insertion line immediately.`,
+  }
 }
 
 function measureContiguousSteadyMs(series: SamplePoint[], steadyCenterC: number, toleranceC = 8): number {
@@ -1249,6 +1367,7 @@ function detectPlacementWarning(
     if (medExcess >= 1.5 && positiveCount >= Math.ceil(tipExcesses.length * 0.75)) {
       return {
         kind: 'past_center',
+        severity: 'advisory',
         message: 'Tip past center — pull probe back slightly',
         detail: `Shaft 1 (tip) is ${celsiusToDisplay(medExcess, 'C')}°C warmer than mid-shaft during heating, indicating the tip passed the coldest center toward the far edge or pan.`,
       }
@@ -1261,6 +1380,7 @@ function detectPlacementWarning(
     if (medS1Ratio > Math.max(0.62, profile.maxSubmergedRatio - 0.05)) {
       return {
         kind: 'shallow_insertion',
+        severity: 'critical',
         message: 'Shallow insertion — push probe deeper',
         detail: 'Shaft 2 (~28 mm from tip) is tracking close to cooker ambient temperature, indicating most of the probe shaft is exposed.',
       }
@@ -1277,6 +1397,7 @@ function detectPlacementWarning(
   ) {
     return {
       kind: 'off_center_vertical',
+      severity: 'advisory',
       message: 'Heating faster than entered thickness — probe may sit off-center',
       detail: `Live heat diffusion matches ~${Math.round(thicknessEstimate.thicknessMm)} mm vs ${Math.round(knownThicknessMm)} mm entered; probe tip may sit closer to one surface than the center.`,
     }
@@ -1566,6 +1687,14 @@ export function predictProbe(
     profile,
   )
   const liveSubmergedCount = shaftSensors.filter((s) => s.zone === 'submerged').length
+  const exposureWarning = detectShaftExposure(
+    shaftSensors,
+    ambientSamples,
+    currentCoreC,
+    ambient.currentC,
+    fitTimeMs,
+    profile,
+  )
   const detectedHeatStartMs = startedAtMs === null
     ? detectUnstartedHeatEntry(snapshots, probe.id, fitTimeMs, currentCoreC, targetTempC)
     : null
@@ -1591,6 +1720,7 @@ export function predictProbe(
     shaftSensors,
     thicknessEstimate: null,
     placementWarning: null,
+    exposureWarning,
     points: [],
     ambient,
   }
@@ -1645,7 +1775,13 @@ export function predictProbe(
   }
 
   if (currentCoreC >= targetTempC) {
-    return { ...baseWithThickness, state: 'reached', remainingMs: 0, etaMs: fitTimeMs }
+    const pulledForRest = detectPulledForRest(ambientSamples, currentCoreC, targetTempC, fitTimeMs)
+    return {
+      ...baseWithThickness,
+      state: pulledForRest ? 'resting' : 'reached',
+      remainingMs: 0,
+      etaMs: fitTimeMs,
+    }
   }
 
   let peakCoreC = currentCoreC

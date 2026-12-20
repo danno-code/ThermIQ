@@ -4,7 +4,7 @@ import { FOOD_PROFILES, getFoodProfile } from './foodProfiles.ts'
 import { buildProbeSeriesData } from './history.ts'
 import {
   buildAmbientProjectionPoints, celsiusToDisplay, computePredictionHistorySeconds,
-  computePredictionWindow, detectProbeRemoved, displayThicknessToMm,
+  computePredictionWindow, detectProbeRemoved, detectPulledForRest, detectShaftExposure, displayThicknessToMm,
   formatPredictionSummary, formatRemainingDuration, formatThicknessEstimate,
   mmToDisplayThickness, predictAmbient, predictProbe, type SamplePoint,
 } from './prediction.ts'
@@ -348,7 +348,7 @@ test('computePredictionWindow spans furthest active ETA and formats durations cl
     startedAtMs: startMs, detectedHeatStartMs: null, currentCoreC: 60,
     etaMs: fitMs + 20 * 60_000, remainingMs: 20 * 60_000, elapsedMs: 20 * 60_000,
     steadyAmbientC: 120, effectiveShellCeilingC: 105, submergedShaftCount: 2,
-    shaftSensors: [], thicknessEstimate: null, placementWarning: null, points: [], ambient: dummyAmbient,
+    shaftSensors: [], thicknessEstimate: null, placementWarning: null, exposureWarning: null, points: [], ambient: dummyAmbient,
   }
   const p2 = {
     ...p1, probeId: 'p2', probeName: 'P2',
@@ -1112,4 +1112,95 @@ test('known_thickness_mm anchors early ETA, detects vertical off-center placemen
     checkMs,
   )
   assert.equal(verticalOffCenter.placementWarning?.kind, 'off_center_vertical')
+})
+
+test('detectPulledForRest flips target-reached cooks to resting immediately when pulled from a hot oven', () => {
+  const t0 = Date.UTC(2026, 11, 20, 1, 38, 0)
+  // Still in 383°F (195°C) oven at 205.9°F (96.6°C) core -> NOT resting yet
+  const inOvenAmb: SamplePoint[] = [
+    { t: t0, v: 195 },
+    { t: t0 + 30_000, v: 194 },
+    { t: t0 + 60_000, v: 193 },
+  ]
+  assert.equal(detectPulledForRest(inOvenAmb, 96.6, 96.11, t0 + 60_000), false)
+
+  // Pulled onto counter while carryover keeps core at 207.5°F (97.5°C > 205°F target)
+  const pulledAmb: SamplePoint[] = [
+    { t: t0, v: 195 },
+    { t: t0 + 48_000, v: 193 },
+    { t: t0 + 96_000, v: 145 }, // dropped 50°C from peak!
+  ]
+  assert.equal(detectPulledForRest(pulledAmb, 97.5, 96.11, t0 + 96_000), true)
+
+  // Momentary oven-door check that is rapidly rebounding should NOT trigger resting
+  const doorCheckAmb: SamplePoint[] = [
+    { t: t0, v: 195 },
+    { t: t0 + 30_000, v: 162 },
+    { t: t0 + 60_000, v: 165 },
+    { t: t0 + 90_000, v: 170 }, // +5°C/min rebound
+  ]
+  assert.equal(detectPulledForRest(doorCheckAmb, 96.5, 96.11, t0 + 90_000), false)
+})
+
+test('detectShaftExposure warns immediately when internal shaft sensors sit in cooker heat, without false alarms on submerged potatoes', () => {
+  const now = Date.UTC(2026, 11, 20, 1, 12, 0)
+  const potatoProfile = getFoodProfile('russet_potato')
+  const hotAmb: SamplePoint[] = [
+    { t: now - 30_000, v: 192 },
+    { t: now, v: 192.5 },
+  ]
+
+  // Real potato screenshot profile (P2: core 197.4°F/91.9°C, amb 378.5°F/192.5°C, S4 213.8°F/101°C) -> safe!
+  const submergedWarning = detectShaftExposure(
+    [
+      { index: 0, tempC: 93.5, zone: 'submerged' },
+      { index: 1, tempC: 91.9, zone: 'submerged' },
+      { index: 2, tempC: 93.3, zone: 'submerged' },
+      { index: 3, tempC: 101.0, zone: 'submerged' },
+    ],
+    hotAmb,
+    91.9,
+    192.5,
+    now,
+    potatoProfile,
+  )
+  assert.equal(submergedWarning, null)
+
+  // Outer shaft sensor (S4) exposed to 290°F (143°C) cooker air while S1..S3 are in food -> CRITICAL warning!
+  const exposedWarning = detectShaftExposure(
+    [
+      { index: 0, tempC: 45, zone: 'submerged' },
+      { index: 1, tempC: 50, zone: 'submerged' },
+      { index: 2, tempC: 62, zone: 'submerged' },
+      { index: 3, tempC: 143, zone: 'exposed' },
+    ],
+    hotAmb,
+    45,
+    192.5,
+    now,
+    potatoProfile,
+  )
+  assert.ok(exposedWarning !== null)
+  assert.deepEqual(exposedWarning?.exposedIndices, [3])
+  assert.match(exposedWarning?.message ?? '', /S4/)
+
+  // Pulled out to counter resting -> NO false exposure alarm
+  const restingAmb: SamplePoint[] = [
+    { t: now - 60_000, v: 192.5 },
+    { t: now, v: 140 },
+  ]
+  const restingCheck = detectShaftExposure(
+    [
+      { index: 0, tempC: 95, zone: 'submerged' },
+      { index: 1, tempC: 95, zone: 'submerged' },
+      { index: 2, tempC: 98, zone: 'submerged' },
+      { index: 3, tempC: 120, zone: 'exposed' },
+    ],
+    restingAmb,
+    95,
+    140,
+    now,
+    potatoProfile,
+  )
+  assert.equal(restingCheck, null)
 })
