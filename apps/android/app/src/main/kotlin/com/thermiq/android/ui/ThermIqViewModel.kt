@@ -7,7 +7,7 @@ import com.thermiq.android.data.EndpointConfig
 import com.thermiq.android.data.EndpointSettingsRepository
 import com.thermiq.android.model.CookSessionDto
 import com.thermiq.android.model.ProbePreferenceDto
-import com.thermiq.android.model.ProbePredictionUpdateRequest
+import com.thermiq.android.model.ProbePredictionPatch
 import com.thermiq.android.model.PublicActiveCook
 import com.thermiq.android.model.TelemetrySnapshot
 import com.thermiq.android.model.TemperatureUnit
@@ -76,6 +76,12 @@ data class DashboardUiState(
 
     val activeSession: CookSessionDto?
         get() = sessions.firstOrNull { it.isActive }
+
+    val debugMode: Boolean
+        get() = endpointConfig.debugMode
+
+    val collapsedProbeIds: Set<String>
+        get() = endpointConfig.collapsedProbeIds
 }
 
 class ThermIqViewModel(
@@ -132,6 +138,31 @@ class ThermIqViewModel(
         _uiState.update { it.copy(endpointConfig = updated) }
     }
 
+    fun setDebugMode(enabled: Boolean) {
+        val updated = _uiState.value.endpointConfig.copy(debugMode = enabled)
+        settingsRepository.save(updated)
+        _uiState.update { it.copy(endpointConfig = updated) }
+    }
+
+    fun toggleProbeCollapsed(probeId: String) {
+        val current = _uiState.value.endpointConfig.collapsedProbeIds
+        val next = if (probeId in current) current - probeId else current + probeId
+        val updated = _uiState.value.endpointConfig.copy(collapsedProbeIds = next)
+        settingsRepository.save(updated)
+        _uiState.update { it.copy(endpointConfig = updated) }
+    }
+
+    fun setAllProbesCollapsed(collapsed: Boolean) {
+        val next = if (collapsed) {
+            _uiState.value.snapshot?.probes?.map { it.id }?.toSet() ?: emptySet()
+        } else {
+            emptySet()
+        }
+        val updated = _uiState.value.endpointConfig.copy(collapsedProbeIds = next)
+        settingsRepository.save(updated)
+        _uiState.update { it.copy(endpointConfig = updated) }
+    }
+
     fun setChartChannel(channel: ChartChannel) {
         _uiState.update { it.copy(chartChannel = channel) }
     }
@@ -161,7 +192,12 @@ class ThermIqViewModel(
     }
 
     fun resetEndpointDefaults() {
-        val defaults = settingsRepository.defaults().copy(unit = _uiState.value.endpointConfig.unit)
+        val current = _uiState.value.endpointConfig
+        val defaults = settingsRepository.defaults().copy(
+            unit = current.unit,
+            debugMode = current.debugMode,
+            collapsedProbeIds = current.collapsedProbeIds,
+        )
         settingsRepository.save(defaults)
         _uiState.update {
             it.copy(
@@ -202,17 +238,69 @@ class ThermIqViewModel(
         probeId: String,
         foodType: String?,
         targetTempC: Double?,
-        startNow: Boolean,
+        targetAmbientC: Double?,
+        applyCookerToAll: Boolean,
     ) {
-        runOwnerAction("Probe target updated") { server ->
+        val otherProbeIds = if (applyCookerToAll) {
+            _uiState.value.snapshot?.probes
+                ?.map { it.id }
+                ?.filter { it != probeId }
+                .orEmpty()
+        } else {
+            emptyList()
+        }
+        val successMessage = if (applyCookerToAll && otherProbeIds.isNotEmpty()) {
+            "Probe target and cooker temp updated"
+        } else {
+            "Probe target updated"
+        }
+        runOwnerAction(successMessage) { server ->
             apiClient.updateProbePrediction(
                 server = server,
                 probeId = probeId,
-                update = ProbePredictionUpdateRequest(
-                    food_type = foodType,
-                    target_temp_c = targetTempC,
-                    start_now = startNow,
+                patch = ProbePredictionPatch(
+                    setFoodType = true,
+                    foodType = foodType,
+                    setTargetTempC = true,
+                    targetTempC = targetTempC,
+                    setTargetAmbientC = true,
+                    targetAmbientC = targetAmbientC,
                 ),
+            )
+            if (otherProbeIds.isNotEmpty()) {
+                val cookerPatch = ProbePredictionPatch(
+                    setTargetAmbientC = true,
+                    targetAmbientC = targetAmbientC,
+                )
+                for (otherId in otherProbeIds) {
+                    apiClient.updateProbePrediction(
+                        server = server,
+                        probeId = otherId,
+                        patch = cookerPatch,
+                    )
+                }
+            }
+            refreshSnapshotNow(server)
+        }
+    }
+
+    fun startProbeOnHeat(probeId: String) {
+        runOwnerAction("Probe marked on heat") { server ->
+            apiClient.updateProbePrediction(
+                server = server,
+                probeId = probeId,
+                patch = ProbePredictionPatch(startNow = true),
+            )
+            refreshSnapshotNow(server)
+        }
+    }
+
+    fun clearProbeOnHeat(probeId: String) {
+        runOwnerAction("Heat start cleared") { server ->
+            apiClient.updateProbePrediction(
+                server = server,
+                probeId = probeId,
+                patch = ProbePredictionPatch(clearStartedAt = true),
             )
             refreshSnapshotNow(server)
         }

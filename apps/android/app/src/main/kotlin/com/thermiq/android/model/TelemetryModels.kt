@@ -6,6 +6,9 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 
 enum class TemperatureUnit(val symbol: String) {
     F("°F"),
@@ -91,6 +94,38 @@ data class ProbePredictionUpdateRequest(
     val target_ambient_c: Double? = null,
     val start_now: Boolean = false,
 )
+
+/**
+ * Explicit partial JSON patch builder matching FastAPI's `model_fields_set` semantics:
+ * omitted keys preserve existing server values; keys explicitly set to `null` clear them.
+ */
+data class ProbePredictionPatch(
+    val setFoodType: Boolean = false,
+    val foodType: String? = null,
+    val setTargetTempC: Boolean = false,
+    val targetTempC: Double? = null,
+    val setTargetAmbientC: Boolean = false,
+    val targetAmbientC: Double? = null,
+    val startNow: Boolean = false,
+    val clearStartedAt: Boolean = false,
+) {
+    fun toJsonString(): String = buildJsonObject {
+        if (setFoodType) {
+            put("food_type", foodType?.let(::JsonPrimitive) ?: JsonNull)
+        }
+        if (setTargetTempC) {
+            put("target_temp_c", targetTempC?.let(::JsonPrimitive) ?: JsonNull)
+        }
+        if (setTargetAmbientC) {
+            put("target_ambient_c", targetAmbientC?.let(::JsonPrimitive) ?: JsonNull)
+        }
+        if (startNow) {
+            put("start_now", JsonPrimitive(true))
+        } else if (clearStartedAt) {
+            put("started_at", JsonNull)
+        }
+    }.toString()
+}
 
 @Serializable
 data class ProbePredictionStateDto(
@@ -180,6 +215,20 @@ fun formatTargetTemperature(
     return String.format(Locale.US, "%.1f%s", value, unit.symbol)
 }
 
+fun formatCookerTemperature(
+    celsius: Double?,
+    unit: TemperatureUnit,
+): String {
+    if (celsius == null || !celsius.isFinite()) return "Auto"
+    val value = celsiusToDisplayValue(celsius, unit)
+    return String.format(Locale.US, "%.1f%s", value, unit.symbol)
+}
+
+fun hasStartedOnHeat(probe: ProbeInfo): Boolean {
+    val raw = probe.prediction_started_at ?: return false
+    return parseUtcInstant(raw) != null
+}
+
 fun batteryStatus(reading: SensorReading?): BatteryStatus? {
     if (reading == null) return null
     val percentValue = reading.battery_percent
@@ -215,10 +264,16 @@ fun formatLocalTime(isoTimestamp: String): String {
     return LOCAL_TIME_FORMATTER.format(instant.atZone(ZoneId.systemDefault()))
 }
 
+fun formatLocalHourMinute(isoTimestamp: String): String {
+    val instant = parseUtcInstant(isoTimestamp) ?: return isoTimestamp
+    return LOCAL_HOUR_MINUTE_FORMATTER.format(instant.atZone(ZoneId.systemDefault()))
+}
+
 fun formatLocalDateTime(isoTimestamp: String): String {
     val instant = parseUtcInstant(isoTimestamp) ?: return isoTimestamp
     return LOCAL_DATE_TIME_FORMATTER.format(instant.atZone(ZoneId.systemDefault()))
 }
 
 private val LOCAL_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+private val LOCAL_HOUR_MINUTE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 private val LOCAL_DATE_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, HH:mm")

@@ -5,19 +5,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,9 +42,15 @@ import java.util.Locale
 @Composable
 fun ProbeTargetDialog(
     probe: ProbeInfo,
+    probeCount: Int,
     unit: TemperatureUnit,
     onDismiss: () -> Unit,
-    onSave: (foodType: String?, targetTempC: Double?, startNow: Boolean) -> Unit,
+    onSave: (
+        foodType: String?,
+        targetTempC: Double?,
+        targetAmbientC: Double?,
+        applyCookerToAll: Boolean,
+    ) -> Unit,
 ) {
     var selectedFood by remember(probe.id) {
         mutableStateOf(
@@ -58,7 +65,13 @@ fun ProbeTargetDialog(
         }.orEmpty()
         mutableStateOf(initial)
     }
-    var startNow by remember(probe.id) { mutableStateOf(false) }
+    var cookerText by remember(probe.id, unit) {
+        val initial = probe.target_ambient_c?.let {
+            String.format(Locale.US, "%.1f", celsiusToDisplayValue(it, unit))
+        }.orEmpty()
+        mutableStateOf(initial)
+    }
+    var applyCookerToAll by remember(probe.id) { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -71,7 +84,10 @@ fun ProbeTargetDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 ExposedDropdownMenuBox(
                     expanded = menuExpanded,
                     onExpandedChange = { menuExpanded = !menuExpanded },
@@ -121,25 +137,72 @@ fun ProbeTargetDialog(
                     },
                     label = { Text("Target core temperature (${unit.symbol})") },
                     placeholder = { Text("Leave blank to clear") },
+                    trailingIcon = if (targetText.isNotBlank()) {
+                        {
+                            TextButton(
+                                onClick = {
+                                    targetText = ""
+                                    errorText = null
+                                },
+                            ) {
+                                Text("Clear")
+                            }
+                        }
+                    } else {
+                        null
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                Row(
+                OutlinedTextField(
+                    value = cookerText,
+                    onValueChange = {
+                        cookerText = it
+                        errorText = null
+                    },
+                    label = { Text("Cooker temperature (${unit.symbol})") },
+                    placeholder = { Text("Auto") },
+                    supportingText = {
+                        Text("Optional oven/grill setpoint; blank uses Auto")
+                    },
+                    trailingIcon = if (cookerText.isNotBlank()) {
+                        {
+                            TextButton(
+                                onClick = {
+                                    cookerText = ""
+                                    errorText = null
+                                },
+                            ) {
+                                Text("Auto")
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "Mark probe on heat now",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = ThermIqColors.TextSecondary,
-                    )
-                    Switch(
-                        checked = startNow,
-                        onCheckedChange = { startNow = it },
-                    )
+                )
+
+                if (probeCount > 1) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { applyCookerToAll = !applyCookerToAll },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = applyCookerToAll,
+                            onCheckedChange = { applyCookerToAll = it },
+                        )
+                        Text(
+                            text = "Apply cooker temp to all $probeCount probes",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ThermIqColors.TextSecondary,
+                        )
+                    }
                 }
 
                 errorText?.let {
@@ -154,24 +217,24 @@ fun ProbeTargetDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val trimmed = targetText.trim()
-                    val parsedC = if (trimmed.isEmpty()) {
-                        null
-                    } else {
-                        val number = trimmed.toDoubleOrNull()
-                        if (number == null || !number.isFinite()) {
-                            errorText = "Enter a valid temperature."
-                            return@Button
-                        }
-                        val celsius = displayValueToCelsius(number, unit)
-                        if (celsius < -100.0 || celsius > 1000.0) {
-                            errorText = "Temperature out of supported range."
-                            return@Button
-                        }
-                        celsius
-                    }
+                    val targetC = parseOptionalTempC(
+                        raw = targetText,
+                        unit = unit,
+                        invalidMessage = "Enter a valid target core temperature.",
+                        rangeMessage = "Target core temperature out of supported range.",
+                        onError = { errorText = it },
+                    ) ?: return@Button
+
+                    val cookerC = parseOptionalTempC(
+                        raw = cookerText,
+                        unit = unit,
+                        invalidMessage = "Enter a valid cooker temperature.",
+                        rangeMessage = "Cooker temperature out of supported range.",
+                        onError = { errorText = it },
+                    ) ?: return@Button
+
                     val foodSlug = selectedFood.id.takeUnless { it == "general" }
-                    onSave(foodSlug, parsedC, startNow)
+                    onSave(foodSlug, targetC.value, cookerC.value, applyCookerToAll && probeCount > 1)
                 },
             ) {
                 Text("Save")
@@ -183,6 +246,30 @@ fun ProbeTargetDialog(
             }
         },
     )
+}
+
+private data class OptionalTempResult(val value: Double?)
+
+private fun parseOptionalTempC(
+    raw: String,
+    unit: TemperatureUnit,
+    invalidMessage: String,
+    rangeMessage: String,
+    onError: (String) -> Unit,
+): OptionalTempResult? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return OptionalTempResult(null)
+    val number = trimmed.toDoubleOrNull()
+    if (number == null || !number.isFinite()) {
+        onError(invalidMessage)
+        return null
+    }
+    val celsius = displayValueToCelsius(number, unit)
+    if (celsius < -100.0 || celsius > 1000.0) {
+        onError(rangeMessage)
+        return null
+    }
+    return OptionalTempResult(celsius)
 }
 
 @Composable

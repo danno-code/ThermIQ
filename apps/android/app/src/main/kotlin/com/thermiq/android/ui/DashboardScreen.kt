@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +20,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
@@ -35,6 +39,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,14 +60,16 @@ import com.thermiq.android.model.CookSessionDto
 import com.thermiq.android.model.ProbeInfo
 import com.thermiq.android.model.PublicActiveCook
 import com.thermiq.android.model.SensorReading
-import com.thermiq.android.model.TelemetrySnapshot
 import com.thermiq.android.model.TemperatureUnit
 import com.thermiq.android.model.batteryStatus
 import com.thermiq.android.model.foodProfileLabel
+import com.thermiq.android.model.formatCookerTemperature
 import com.thermiq.android.model.formatLocalDateTime
+import com.thermiq.android.model.formatLocalHourMinute
 import com.thermiq.android.model.formatLocalTime
 import com.thermiq.android.model.formatTargetTemperature
 import com.thermiq.android.model.formatTemperature
+import com.thermiq.android.model.hasStartedOnHeat
 import com.thermiq.android.network.ConnectionTier
 import com.thermiq.android.ui.theme.ThermIqColors
 
@@ -72,11 +79,22 @@ fun DashboardScreen(
     onUnitChange: (TemperatureUnit) -> Unit,
     onChartChannelChange: (ChartChannel) -> Unit,
     onReconnect: () -> Unit,
+    onDebugModeChange: (Boolean) -> Unit,
+    onToggleProbeCollapsed: (String) -> Unit,
+    onSetAllProbesCollapsed: (Boolean) -> Unit,
     onSaveEndpoints: (internalHostsText: String, externalUrl: String) -> Unit,
     onResetEndpoints: () -> Unit,
     onStartCook: (String) -> Unit,
     onFinishCook: () -> Unit,
-    onUpdateProbeTarget: (probeId: String, foodType: String?, targetTempC: Double?, startNow: Boolean) -> Unit,
+    onUpdateProbeTarget: (
+        probeId: String,
+        foodType: String?,
+        targetTempC: Double?,
+        targetAmbientC: Double?,
+        applyCookerToAll: Boolean,
+    ) -> Unit,
+    onStartProbeOnHeat: (String) -> Unit,
+    onClearProbeOnHeat: (String) -> Unit,
     onRenameProbe: (probeId: String, newName: String) -> Unit,
     onDismissFeedback: () -> Unit,
 ) {
@@ -99,8 +117,8 @@ fun DashboardScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
                 TopBar(
@@ -131,7 +149,7 @@ fun DashboardScreen(
                 }
             }
 
-            // Simulator provenance banner (AGENTS.md: always visibly labeled)
+            // Simulator provenance banner (AGENTS.md: always visibly labeled regardless of debug mode)
             if (state.snapshot?.isSimulated == true) {
                 item {
                     BannerCard(
@@ -212,31 +230,43 @@ fun DashboardScreen(
 
             // Probe dashboard cards
             state.snapshot?.let { snapshot ->
+                val allCollapsed = snapshot.probes.isNotEmpty() &&
+                    snapshot.probes.all { it.id in state.collapsedProbeIds }
+
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Probe dashboard",
-                                style = MaterialTheme.typography.headlineSmall,
+                                text = "Probes",
+                                style = MaterialTheme.typography.titleLarge,
                                 color = ThermIqColors.TextPrimary,
                                 fontWeight = FontWeight.Bold,
                             )
+                            val subtitle = if (state.debugMode) {
+                                "${snapshot.sourceLabel} · ${snapshot.device_id} · ${formatLocalTime(snapshot.observed_at)}"
+                            } else {
+                                "${snapshot.sourceLabel} · ${formatLocalTime(snapshot.observed_at)}"
+                            }
                             Text(
-                                text = "${snapshot.sourceLabel} · ${snapshot.device_id}",
+                                text = subtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ThermIqColors.TextSecondary,
                             )
                         }
-                        Text(
-                            text = formatLocalTime(snapshot.observed_at),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = ThermIqColors.TextMuted,
-                            fontFamily = FontFamily.Monospace,
-                        )
+                        if (snapshot.probes.isNotEmpty()) {
+                            TextButton(
+                                onClick = { onSetAllProbesCollapsed(!allCollapsed) },
+                            ) {
+                                Text(
+                                    text = if (allCollapsed) "Expand all" else "Collapse all",
+                                    color = ThermIqColors.Teal,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -259,7 +289,13 @@ fun DashboardScreen(
                                 accentColor = ThermIqColors.ProbePalette[idx % ThermIqColors.ProbePalette.size],
                                 unit = state.endpointConfig.unit,
                                 readOnly = state.isReadOnly,
+                                debugMode = state.debugMode,
+                                collapsed = probe.id in state.collapsedProbeIds,
+                                actionBusy = state.isActionBusy,
+                                onToggleCollapsed = { onToggleProbeCollapsed(probe.id) },
                                 onEditTarget = { targetProbe = probe },
+                                onStartOnHeat = { onStartProbeOnHeat(probe.id) },
+                                onClearOnHeat = { onClearProbeOnHeat(probe.id) },
                                 onRename = { renameProbe = probe },
                             )
                         }
@@ -302,8 +338,10 @@ fun DashboardScreen(
     if (showSettings) {
         ConnectionSettingsSheet(
             config = state.endpointConfig,
+            isDisconnected = state.connectionState is ConnectionUiState.Disconnected,
             latestAttempts = state.latestAttempts,
             onDismiss = { showSettings = false },
+            onDebugModeChange = onDebugModeChange,
             onSave = { internalText, externalText ->
                 showSettings = false
                 onSaveEndpoints(internalText, externalText)
@@ -318,11 +356,12 @@ fun DashboardScreen(
     targetProbe?.let { probe ->
         ProbeTargetDialog(
             probe = probe,
+            probeCount = state.snapshot?.probes?.size ?: 1,
             unit = state.endpointConfig.unit,
             onDismiss = { targetProbe = null },
-            onSave = { foodType, targetTempC, startNow ->
+            onSave = { foodType, targetTempC, targetAmbientC, applyCookerToAll ->
                 targetProbe = null
-                onUpdateProbeTarget(probe.id, foodType, targetTempC, startNow)
+                onUpdateProbeTarget(probe.id, foodType, targetTempC, targetAmbientC, applyCookerToAll)
             },
         )
     }
@@ -364,7 +403,7 @@ private fun TopBar(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -381,7 +420,7 @@ private fun TopBar(
                                 RoundedCornerShape(6.dp),
                             )
                             .clickable { onUnitChange(option) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -394,7 +433,10 @@ private fun TopBar(
                 }
             }
 
-            IconButton(onClick = onOpenSettings) {
+            IconButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.size(38.dp),
+            ) {
                 Icon(
                     imageVector = Icons.Outlined.Settings,
                     contentDescription = "Server settings",
@@ -436,7 +478,7 @@ private fun ConnectionStatusPillRow(
                 .background(bg, RoundedCornerShape(999.dp))
                 .border(1.dp, border, RoundedCornerShape(999.dp))
                 .clickable { onOpenSettings() }
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 5.dp),
         ) {
             Text(
                 text = label,
@@ -446,7 +488,10 @@ private fun ConnectionStatusPillRow(
             )
         }
 
-        IconButton(onClick = onReconnect) {
+        IconButton(
+            onClick = onReconnect,
+            modifier = Modifier.size(34.dp),
+        ) {
             Icon(
                 imageVector = Icons.Outlined.Refresh,
                 contentDescription = "Reconnect",
@@ -476,7 +521,7 @@ private fun BannerCard(
             .fillMaxWidth()
             .background(background, RoundedCornerShape(10.dp))
             .border(1.dp, border, RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -497,6 +542,7 @@ private fun BannerCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProbeCard(
     probe: ProbeInfo,
@@ -504,7 +550,13 @@ private fun ProbeCard(
     accentColor: Color,
     unit: TemperatureUnit,
     readOnly: Boolean,
+    debugMode: Boolean,
+    collapsed: Boolean,
+    actionBusy: Boolean,
+    onToggleCollapsed: () -> Unit,
     onEditTarget: () -> Unit,
+    onStartOnHeat: () -> Unit,
+    onClearOnHeat: () -> Unit,
     onRename: () -> Unit,
 ) {
     val core = readings.firstOrNull { it.sensor_type == "food_core" }
@@ -513,6 +565,10 @@ private fun ProbeCard(
         .filter { it.sensor_type == "internal_shaft" }
         .sortedBy { it.sensor_index ?: Int.MAX_VALUE }
     val battery = batteryStatus(readings.firstOrNull { it.sensor_type == "battery" })
+    val onHeat = hasStartedOnHeat(probe)
+    val startedTimeLabel = probe.prediction_started_at
+        ?.takeIf { onHeat }
+        ?.let(::formatLocalHourMinute)
 
     Surface(
         color = ThermIqColors.Surface,
@@ -528,21 +584,153 @@ private fun ProbeCard(
                     .padding(top = 3.dp),
             )
             Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(
+                    horizontal = 14.dp,
+                    vertical = if (collapsed) 10.dp else 12.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(if (collapsed) 6.dp else 10.dp),
             ) {
+                // Header row (always visible, tappable to collapse/expand)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onToggleCollapsed() },
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Text(
                             text = probe.name,
                             style = MaterialTheme.typography.titleMedium,
                             color = ThermIqColors.TextPrimary,
                             fontWeight = FontWeight.SemiBold,
                         )
+                        if (onHeat) {
+                            Box(
+                                modifier = Modifier
+                                    .background(ThermIqColors.TealContainer, RoundedCornerShape(6.dp))
+                                    .border(1.dp, ThermIqColors.TealBorder, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "On heat",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ThermIqColors.TealText,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        if (collapsed && probe.target_temp_c != null) {
+                            Text(
+                                text = "→ ${formatTargetTemperature(probe.target_temp_c, unit)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ThermIqColors.TextMuted,
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        battery?.let { status ->
+                            val badgeBg = when {
+                                status.low -> ThermIqColors.ErrorBg
+                                status.stale -> ThermIqColors.Background
+                                else -> ThermIqColors.SurfaceElevated
+                            }
+                            val badgeText = when {
+                                status.low -> ThermIqColors.ErrorText
+                                status.stale -> ThermIqColors.TextMuted
+                                else -> ThermIqColors.TextSecondary
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .background(badgeBg, RoundedCornerShape(6.dp))
+                                    .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = status.text,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = badgeText,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+
+                        Icon(
+                            imageVector = if (collapsed) {
+                                Icons.Outlined.KeyboardArrowDown
+                            } else {
+                                Icons.Outlined.KeyboardArrowUp
+                            },
+                            contentDescription = if (collapsed) "Expand probe details" else "Collapse probe details",
+                            tint = ThermIqColors.TextSecondary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+
+                // Side-by-side Food Core & Ambient row (always visible)
+                val coreValue = formatTemperature(core?.temperature_c, core?.quality, unit)
+                val ambientValue = formatTemperature(ambient?.temperature_c, ambient?.quality, unit)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Food core",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ThermIqColors.TextSecondary,
+                        )
+                        Text(
+                            text = coreValue,
+                            style = if (collapsed) {
+                                MaterialTheme.typography.titleLarge
+                            } else {
+                                MaterialTheme.typography.headlineSmall
+                            },
+                            color = if (coreValue == "Unavailable") {
+                                ThermIqColors.TextMuted
+                            } else {
+                                ThermIqColors.CoreWarm
+                            },
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "Ambient",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ThermIqColors.TextSecondary,
+                        )
+                        Text(
+                            text = ambientValue,
+                            style = if (collapsed) {
+                                MaterialTheme.typography.titleMedium
+                            } else {
+                                MaterialTheme.typography.titleLarge
+                            },
+                            color = if (ambientValue == "Unavailable") {
+                                ThermIqColors.TextMuted
+                            } else {
+                                ThermIqColors.TextPrimary
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+
+                // Expanded details
+                if (!collapsed) {
+                    if (debugMode) {
                         Text(
                             text = "ID: ${probe.id}",
                             style = MaterialTheme.typography.labelSmall,
@@ -550,93 +738,119 @@ private fun ProbeCard(
                             fontFamily = FontFamily.Monospace,
                         )
                     }
-                    battery?.let { status ->
-                        val badgeBg = when {
-                            status.low -> ThermIqColors.ErrorBg
-                            status.stale -> ThermIqColors.Background
-                            else -> ThermIqColors.SurfaceElevated
-                        }
-                        val badgeText = when {
-                            status.low -> ThermIqColors.ErrorText
-                            status.stale -> ThermIqColors.TextMuted
-                            else -> ThermIqColors.TextSecondary
-                        }
-                        Box(
-                            modifier = Modifier
-                                .background(badgeBg, RoundedCornerShape(6.dp))
-                                .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(6.dp))
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                        ) {
-                            Text(
-                                text = status.text,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = badgeText,
-                                fontWeight = FontWeight.Medium,
-                            )
+
+                    if (shafts.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            shafts.chunked(2).forEach { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    pair.forEach { shaft ->
+                                        val label = shaft.sensor_index?.let { "Shaft ${it + 1}" } ?: "Shaft"
+                                        CompactMetricCell(
+                                            label = label,
+                                            value = formatTemperature(shaft.temperature_c, shaft.quality, unit),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
                         }
                     }
-                }
 
-                Column {
-                    Text(
-                        text = "Food core",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ThermIqColors.TextSecondary,
-                    )
-                    Text(
-                        text = formatTemperature(core?.temperature_c, core?.quality, unit),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = ThermIqColors.CoreWarm,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
+                    HorizontalDivider(color = ThermIqColors.BorderSubtle)
 
-                MetricRow(
-                    label = "Ambient",
-                    value = formatTemperature(ambient?.temperature_c, ambient?.quality, unit),
-                )
-
-                shafts.forEach { shaft ->
-                    val label = shaft.sensor_index?.let { "Shaft ${it + 1}" } ?: "Shaft"
-                    MetricRow(
-                        label = label,
-                        value = formatTemperature(shaft.temperature_c, shaft.quality, unit),
-                    )
-                }
-
-                HorizontalDivider(color = ThermIqColors.BorderSubtle)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = foodProfileLabel(probe.food_type),
                             style = MaterialTheme.typography.bodySmall,
                             color = ThermIqColors.TextSecondary,
                         )
-                        Text(
-                            text = "Target: ${formatTargetTemperature(probe.target_temp_c, unit)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ThermIqColors.TextPrimary,
-                            fontWeight = FontWeight.Medium,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Text(
+                                text = "Target: ${formatTargetTemperature(probe.target_temp_c, unit)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ThermIqColors.TextPrimary,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                text = "Cooker: ${formatCookerTemperature(probe.target_ambient_c, unit)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ThermIqColors.TextPrimary,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                        if (onHeat && startedTimeLabel != null) {
+                            Text(
+                                text = "On heat · $startedTimeLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ThermIqColors.TealText,
+                            )
+                        }
                     }
+
                     if (!readOnly) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = onRename) {
-                                Text("Rename")
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (!onHeat) {
+                                Button(
+                                    onClick = onStartOnHeat,
+                                    enabled = !actionBusy,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ThermIqColors.TealContainer,
+                                        contentColor = ThermIqColors.TealText,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text("On heat")
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = onStartOnHeat,
+                                    enabled = !actionBusy,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Restart")
+                                }
+                                OutlinedButton(
+                                    onClick = onClearOnHeat,
+                                    enabled = !actionBusy,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Off heat")
+                                }
                             }
+
                             Button(
                                 onClick = onEditTarget,
+                                enabled = !actionBusy,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = ThermIqColors.TealContainer,
-                                    contentColor = ThermIqColors.TealText,
+                                    containerColor = ThermIqColors.SurfaceElevated,
+                                    contentColor = ThermIqColors.TextPrimary,
                                 ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             ) {
                                 Text("Target")
+                            }
+
+                            if (debugMode) {
+                                OutlinedButton(
+                                    onClick = onRename,
+                                    enabled = !actionBusy,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Rename")
+                                }
                             }
                         }
                     }
@@ -647,19 +861,25 @@ private fun ProbeCard(
 }
 
 @Composable
-private fun MetricRow(label: String, value: String) {
+private fun CompactMetricCell(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier
+            .background(ThermIqColors.Background, RoundedCornerShape(6.dp))
+            .padding(horizontal = 8.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.labelSmall,
             color = ThermIqColors.TextSecondary,
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.labelSmall,
             color = if (value == "Unavailable") ThermIqColors.TextMuted else ThermIqColors.TextPrimary,
             fontWeight = FontWeight.SemiBold,
         )

@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -40,8 +41,10 @@ import com.thermiq.android.ui.theme.ThermIqColors
 @Composable
 fun ConnectionSettingsSheet(
     config: EndpointConfig,
+    isDisconnected: Boolean,
     latestAttempts: List<CandidateAttempt>,
     onDismiss: () -> Unit,
+    onDebugModeChange: (Boolean) -> Unit,
     onSave: (internalHostsText: String, externalUrl: String) -> Unit,
     onResetDefaults: () -> Unit,
 ) {
@@ -63,6 +66,36 @@ fun ConnectionSettingsSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ThermIqColors.Background, RoundedCornerShape(10.dp))
+                    .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Debug mode",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ThermIqColors.TextPrimary,
+                    )
+                    Text(
+                        text = "Show probe IDs, probe rename controls, device IDs, and scan diagnostics",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ThermIqColors.TextSecondary,
+                    )
+                }
+                Switch(
+                    checked = config.debugMode,
+                    onCheckedChange = onDebugModeChange,
+                )
+            }
+
+            HorizontalDivider(color = ThermIqColors.BorderSubtle)
+
             Text(
                 text = "Server connection",
                 style = MaterialTheme.typography.titleLarge,
@@ -121,7 +154,7 @@ fun ConnectionSettingsSheet(
                 }
             }
 
-            if (latestAttempts.isNotEmpty()) {
+            if ((config.debugMode || isDisconnected) && latestAttempts.isNotEmpty()) {
                 HorizontalDivider(color = ThermIqColors.BorderSubtle)
                 Text(
                     text = "Latest discovery scan",

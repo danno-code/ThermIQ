@@ -2,8 +2,8 @@ package com.thermiq.android.network
 
 import com.thermiq.android.model.CookSessionDto
 import com.thermiq.android.model.ProbePreferenceDto
+import com.thermiq.android.model.ProbePredictionPatch
 import com.thermiq.android.model.ProbePredictionStateDto
-import com.thermiq.android.model.ProbePredictionUpdateRequest
 import com.thermiq.android.model.PublicActiveCook
 import com.thermiq.android.model.StartSessionRequest
 import com.thermiq.android.model.TelemetrySnapshot
@@ -115,11 +115,11 @@ class ThermIqApiClient(
     suspend fun updateProbePrediction(
         server: ConnectedServer,
         probeId: String,
-        update: ProbePredictionUpdateRequest,
+        patch: ProbePredictionPatch,
     ): ProbePredictionStateDto = withContext(Dispatchers.IO) {
         requireWritable(server)
         val encodedId = encodePathSegment(probeId)
-        val payload = json.encodeToString(update)
+        val payload = patch.toJsonString()
         val request = Request.Builder()
             .url("${server.baseUrl}/api/v1/probes/$encodedId/prediction")
             .header("Accept", "application/json")
