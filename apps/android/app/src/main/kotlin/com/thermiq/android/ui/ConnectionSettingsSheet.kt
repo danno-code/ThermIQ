@@ -1,0 +1,185 @@
+package com.thermiq.android.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.thermiq.android.data.EndpointConfig
+import com.thermiq.android.network.AttemptOutcome
+import com.thermiq.android.network.CandidateAttempt
+import com.thermiq.android.network.ConnectionTier
+import com.thermiq.android.network.EndpointNormalizer
+import com.thermiq.android.ui.theme.ThermIqColors
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ConnectionSettingsSheet(
+    config: EndpointConfig,
+    latestAttempts: List<CandidateAttempt>,
+    onDismiss: () -> Unit,
+    onSave: (internalHostsText: String, externalUrl: String) -> Unit,
+    onResetDefaults: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var internalDraft by remember(config.internalHostsText) { mutableStateOf(config.internalHostsText) }
+    var externalDraft by remember(config.externalUrl) { mutableStateOf(config.externalUrl) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = ThermIqColors.Surface,
+        contentColor = ThermIqColors.TextPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                text = "Server connection",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "ThermIQ tries internal addresses on port 8080 first (read/write). If none respond, it falls back to the external address as read-only.",
+                style = MaterialTheme.typography.bodySmall,
+                color = ThermIqColors.TextSecondary,
+            )
+
+            OutlinedTextField(
+                value = internalDraft,
+                onValueChange = { internalDraft = it },
+                label = { Text("Internal addresses (comma or newline separated)") },
+                supportingText = { Text("Bare hosts default to http://<host>:8080") },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            AssistChip(
+                onClick = {
+                    val existing = EndpointNormalizer.parseInternalHosts(internalDraft)
+                    if (existing.none { it.contains("10.0.2.2") }) {
+                        internalDraft = (listOf("10.0.2.2:8080") + existing).joinToString(", ")
+                    }
+                },
+                label = { Text("+ Add Emulator Host (10.0.2.2:8080)") },
+            )
+
+            OutlinedTextField(
+                value = externalDraft,
+                onValueChange = { externalDraft = it },
+                label = { Text("External read-only fallback URL") },
+                supportingText = { Text("Portless URLs try :8081 first, then the standard port") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onResetDefaults,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Reset defaults")
+                }
+                Button(
+                    onClick = { onSave(internalDraft, externalDraft) },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Save & Reconnect")
+                }
+            }
+
+            if (latestAttempts.isNotEmpty()) {
+                HorizontalDivider(color = ThermIqColors.BorderSubtle)
+                Text(
+                    text = "Latest discovery scan",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = ThermIqColors.TextSecondary,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    latestAttempts.forEach { attempt ->
+                        AttemptRow(attempt)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttemptRow(attempt: CandidateAttempt) {
+    val tierLabel = if (attempt.tier == ConnectionTier.INTERNAL) "Internal" else "External"
+    val outcomeText = when (attempt.outcome) {
+        AttemptOutcome.CONNECTED -> "Connected"
+        AttemptOutcome.TIMEOUT -> "Timed out"
+        AttemptOutcome.UNREACHABLE -> "Unreachable"
+        AttemptOutcome.INVALID_RESPONSE ->
+            attempt.httpStatus?.let { "Invalid ($it)" } ?: "Invalid response"
+    }
+    val badgeColor = when (attempt.outcome) {
+        AttemptOutcome.CONNECTED -> ThermIqColors.TealText
+        AttemptOutcome.TIMEOUT -> ThermIqColors.AmberText
+        AttemptOutcome.UNREACHABLE, AttemptOutcome.INVALID_RESPONSE -> ThermIqColors.ErrorText
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(ThermIqColors.Background, RoundedCornerShape(8.dp))
+            .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(8.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = attempt.baseUrl,
+                style = MaterialTheme.typography.bodySmall,
+                color = ThermIqColors.TextPrimary,
+            )
+            Text(
+                text = "$tierLabel · ${attempt.latencyMs} ms",
+                style = MaterialTheme.typography.labelSmall,
+                color = ThermIqColors.TextMuted,
+            )
+        }
+        Text(
+            text = outcomeText,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = badgeColor,
+        )
+    }
+}

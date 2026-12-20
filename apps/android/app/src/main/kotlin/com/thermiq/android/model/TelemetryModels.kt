@@ -1,0 +1,224 @@
+package com.thermiq.android.model
+
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
+import kotlinx.serialization.Serializable
+
+enum class TemperatureUnit(val symbol: String) {
+    F("°F"),
+    C("°C"),
+}
+
+@Serializable
+data class AccessResponse(
+    val read_only: Boolean,
+)
+
+@Serializable
+data class ProbeInfo(
+    val id: String,
+    val name: String,
+    val food_type: String? = null,
+    val target_temp_c: Double? = null,
+    val target_ambient_c: Double? = null,
+    val known_thickness_mm: Double? = null,
+    val prediction_started_at: String? = null,
+)
+
+@Serializable
+data class SensorReading(
+    val probe_id: String,
+    val sensor_id: String,
+    val sensor_type: String,
+    val sensor_index: Int? = null,
+    val temperature_c: Double? = null,
+    val battery_percent: Double? = null,
+    val measured_at: String,
+    val quality: String,
+)
+
+@Serializable
+data class TelemetrySnapshot(
+    val source: String,
+    val device_id: String,
+    val observed_at: String,
+    val probes: List<ProbeInfo> = emptyList(),
+    val readings: List<SensorReading> = emptyList(),
+) {
+    val isSimulated: Boolean
+        get() = source == "simulator"
+
+    val sourceLabel: String
+        get() = when {
+            source == "simulator" -> "Simulator"
+            device_id == "direct-ble" -> "Direct Bluetooth"
+            else -> "Bluetooth relay"
+        }
+}
+
+@Serializable
+data class PublicActiveCook(
+    val name: String,
+    val started_at: String,
+    val capture_mode: String,
+    val layout_since: String? = null,
+)
+
+@Serializable
+data class CookSessionDto(
+    val id: String,
+    val name: String,
+    val started_at: String,
+    val ended_at: String? = null,
+    val capture_mode: String = "simulator",
+) {
+    val isActive: Boolean
+        get() = ended_at == null
+}
+
+@Serializable
+data class StartSessionRequest(
+    val name: String,
+)
+
+@Serializable
+data class ProbePredictionUpdateRequest(
+    val food_type: String? = null,
+    val target_temp_c: Double? = null,
+    val target_ambient_c: Double? = null,
+    val start_now: Boolean = false,
+)
+
+@Serializable
+data class ProbePredictionStateDto(
+    val probe_id: String,
+    val food_type: String? = null,
+    val target_temp_c: Double? = null,
+    val target_ambient_c: Double? = null,
+    val known_thickness_mm: Double? = null,
+    val started_at: String? = null,
+)
+
+@Serializable
+data class ProbePreferenceDto(
+    val probe_id: String,
+    val name: String,
+    val sort_order: Int,
+)
+
+data class BatteryStatus(
+    val percent: Int?,
+    val text: String,
+    val label: String,
+    val low: Boolean,
+    val stale: Boolean,
+)
+
+data class FoodProfileOption(
+    val id: String,
+    val label: String,
+    val defaultTargetC: Double?,
+)
+
+val FOOD_PROFILE_OPTIONS: List<FoodProfileOption> = listOf(
+    FoodProfileOption("general", "General (Auto)", null),
+    FoodProfileOption("salmon", "Salmon", 51.67),
+    FoodProfileOption("white_fish", "White Fish (Cod / Halibut)", 57.22),
+    FoodProfileOption("chicken_breast", "Chicken Breast / Thigh", 73.89),
+    FoodProfileOption("whole_poultry", "Whole Chicken / Turkey", 73.89),
+    FoodProfileOption("steak", "Beef Steak", 54.44),
+    FoodProfileOption("beef_roast", "Beef Roast", 57.22),
+    FoodProfileOption("brisket", "Beef Brisket", 95.0),
+    FoodProfileOption("pork_chop_loin", "Pork Chop / Tenderloin", 62.78),
+    FoodProfileOption("pork_shoulder", "Pork Shoulder", 95.0),
+    FoodProfileOption("sausage", "Sausage / Bratwurst", 71.11),
+    FoodProfileOption("russet_potato", "Potato (Russet)", 96.11),
+)
+
+fun foodProfileLabel(foodType: String?): String {
+    if (foodType.isNullOrBlank()) return "General (Auto)"
+    return FOOD_PROFILE_OPTIONS.firstOrNull { it.id == foodType }?.label ?: foodType
+}
+
+fun celsiusToDisplayValue(celsius: Double, unit: TemperatureUnit): Double =
+    when (unit) {
+        TemperatureUnit.C -> celsius
+        TemperatureUnit.F -> celsius * 9.0 / 5.0 + 32.0
+    }
+
+fun displayValueToCelsius(displayValue: Double, unit: TemperatureUnit): Double =
+    when (unit) {
+        TemperatureUnit.C -> displayValue
+        TemperatureUnit.F -> (displayValue - 32.0) * 5.0 / 9.0
+    }
+
+/**
+ * Formats a telemetry reading while preserving missing/invalid states as "Unavailable".
+ * Never coerces null or non-valid readings to 0.0.
+ */
+fun formatTemperature(
+    celsius: Double?,
+    quality: String?,
+    unit: TemperatureUnit,
+): String {
+    if (quality != "valid" || celsius == null || !celsius.isFinite()) {
+        return "Unavailable"
+    }
+    val value = celsiusToDisplayValue(celsius, unit)
+    return String.format(Locale.US, "%.1f%s", value, unit.symbol)
+}
+
+fun formatTargetTemperature(
+    celsius: Double?,
+    unit: TemperatureUnit,
+): String {
+    if (celsius == null || !celsius.isFinite()) return "Not set"
+    val value = celsiusToDisplayValue(celsius, unit)
+    return String.format(Locale.US, "%.1f%s", value, unit.symbol)
+}
+
+fun batteryStatus(reading: SensorReading?): BatteryStatus? {
+    if (reading == null) return null
+    val percentValue = reading.battery_percent
+    if (reading.quality != "valid" || percentValue == null || !percentValue.isFinite()) {
+        return BatteryStatus(
+            percent = null,
+            text = "--%",
+            label = "Battery unavailable",
+            low = false,
+            stale = true,
+        )
+    }
+    val percent = percentValue.roundToInt().coerceIn(0, 100)
+    val low = percent <= 15
+    return BatteryStatus(
+        percent = percent,
+        text = "$percent%",
+        label = if (low) "Battery low: $percent%" else "Battery $percent%",
+        low = low,
+        stale = false,
+    )
+}
+
+fun parseUtcInstant(isoTimestamp: String): Instant? =
+    try {
+        Instant.parse(isoTimestamp)
+    } catch (_: Exception) {
+        null
+    }
+
+fun formatLocalTime(isoTimestamp: String): String {
+    val instant = parseUtcInstant(isoTimestamp) ?: return isoTimestamp
+    return LOCAL_TIME_FORMATTER.format(instant.atZone(ZoneId.systemDefault()))
+}
+
+fun formatLocalDateTime(isoTimestamp: String): String {
+    val instant = parseUtcInstant(isoTimestamp) ?: return isoTimestamp
+    return LOCAL_DATE_TIME_FORMATTER.format(instant.atZone(ZoneId.systemDefault()))
+}
+
+private val LOCAL_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+private val LOCAL_DATE_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, HH:mm")

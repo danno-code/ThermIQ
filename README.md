@@ -195,3 +195,34 @@ The Compose viewer is available at http://localhost:8081. It shows live
 readings, charts, and the active cook's layout and heat map. The editable
 dashboard is at http://localhost:8080. The viewer accepts only read requests
 for live telemetry and active cook details.
+
+## Android mobile app
+
+A native Kotlin + Jetpack Compose companion app lives under `apps/android`. It
+probes configured internal `internal:8080` addresses first for read/write
+access and automatically falls back to the external read-only listener
+(`external:8081` or standard port if omitted) when internal hosts are
+unreachable. External connections always enforce read-only mode in the app, and
+the app periodically probes internal hosts to promote back when reachable.
+
+Copy `apps/android/local.properties.example` to the gitignored
+`apps/android/local.properties` and set your Android SDK path and default
+endpoints (placeholders shown):
+
+```properties
+sdk.dir=/Users/your-user/Library/Android/sdk
+thermiq.internalHosts=192.168.1.100,100.64.0.10
+thermiq.externalUrl=http://thermiq.example.net:8081
+```
+
+Build and run unit tests from `apps/android` (using Android Studio's bundled
+JDK on macOS if no system JDK is configured):
+
+```sh
+cd apps/android
+JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradlew testDebugUnitTest assembleDebug
+```
+
+Endpoints can also be edited at runtime from the app's **Server connection**
+settings sheet (including a shortcut to add the Android emulator host
+`10.0.2.2:8080`).

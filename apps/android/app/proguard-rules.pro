@@ -1,0 +1,1 @@
+# ThermIQ Android ProGuard rules
