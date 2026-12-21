@@ -15,6 +15,8 @@ data class EndpointConfig(
     val collapsedProbeIds: Set<String> = emptySet(),
     val chartMode: ChartMode = ChartMode.SCROLLING,
     val chartWindowId: String = DEFAULT_HISTORY_WINDOW_ID,
+    val enableEyeChartModes: Boolean = false,
+    val plotEyeChart: Boolean = false,
 )
 
 interface EndpointSettingsRepository {
@@ -51,6 +53,8 @@ class SharedPreferencesEndpointStore(
         collapsedProbeIds = emptySet(),
         chartMode = ChartMode.SCROLLING,
         chartWindowId = DEFAULT_HISTORY_WINDOW_ID,
+        enableEyeChartModes = false,
+        plotEyeChart = false,
     )
 
     override fun load(): EndpointConfig {
@@ -62,6 +66,8 @@ class SharedPreferencesEndpointStore(
         val collapsedProbes = prefs.getStringSet(KEY_COLLAPSED_PROBES, null)?.toSet() ?: emptySet()
         val chartMode = ChartMode.fromId(prefs.getString(KEY_CHART_MODE, null))
         val chartWindowId = findHistoryWindow(prefs.getString(KEY_CHART_WINDOW_ID, null)).id
+        val enableEyeChartModes = prefs.getBoolean(KEY_ENABLE_EYE_CHART_MODES, false)
+        val plotEyeChart = enableEyeChartModes && prefs.getBoolean(KEY_PLOT_EYE_CHART, false)
 
         val unit = when (storedUnit) {
             TemperatureUnit.C.name -> TemperatureUnit.C
@@ -76,6 +82,8 @@ class SharedPreferencesEndpointStore(
             collapsedProbeIds = collapsedProbes,
             chartMode = chartMode,
             chartWindowId = chartWindowId,
+            enableEyeChartModes = enableEyeChartModes,
+            plotEyeChart = plotEyeChart,
         )
     }
 
@@ -88,6 +96,8 @@ class SharedPreferencesEndpointStore(
             .putStringSet(KEY_COLLAPSED_PROBES, config.collapsedProbeIds.toSet())
             .putString(KEY_CHART_MODE, config.chartMode.id)
             .putString(KEY_CHART_WINDOW_ID, config.chartWindowId)
+            .putBoolean(KEY_ENABLE_EYE_CHART_MODES, config.enableEyeChartModes)
+            .putBoolean(KEY_PLOT_EYE_CHART, config.enableEyeChartModes && config.plotEyeChart)
             .apply()
     }
 
@@ -100,5 +110,7 @@ class SharedPreferencesEndpointStore(
         private const val KEY_COLLAPSED_PROBES = "collapsed_probes"
         private const val KEY_CHART_MODE = "chart_mode"
         private const val KEY_CHART_WINDOW_ID = "chart_window_id"
+        private const val KEY_ENABLE_EYE_CHART_MODES = "enable_eye_chart_modes"
+        private const val KEY_PLOT_EYE_CHART = "plot_eye_chart"
     }
 }

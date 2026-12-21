@@ -105,6 +105,15 @@ data class DashboardUiState(
 
     val chartWindow: HistoryWindowOption
         get() = findHistoryWindow(endpointConfig.chartWindowId)
+
+    val enableEyeChartModes: Boolean
+        get() = endpointConfig.enableEyeChartModes
+
+    val plotEyeChart: Boolean
+        get() = endpointConfig.enableEyeChartModes && endpointConfig.plotEyeChart
+
+    val effectiveChartMode: ChartMode
+        get() = if (plotEyeChart) ChartMode.SCROLLING else endpointConfig.chartMode
 }
 
 class ThermIqViewModel(
@@ -133,6 +142,7 @@ class ThermIqViewModel(
     private var fetchedFeedKey: String? = null
     private var fetchedWindowSeconds: Int = 0
     private var fetchedIncludeShaft: Boolean = false
+    private var requestedPopoverShaftSeconds: Int = 0
 
     init {
         if (autoStart) {
@@ -232,6 +242,42 @@ class ThermIqViewModel(
         }
     }
 
+    fun setEnableEyeChartModes(enabled: Boolean) {
+        val current = _uiState.value.endpointConfig
+        val updated = current.copy(
+            enableEyeChartModes = enabled,
+            plotEyeChart = if (enabled) current.plotEyeChart else false,
+        )
+        settingsRepository.save(updated)
+        _uiState.update { it.copy(endpointConfig = updated) }
+    }
+
+    fun setPlotEyeChart(enabled: Boolean) {
+        val state = _uiState.value
+        val effective = enabled && state.enableEyeChartModes
+        val updated = state.endpointConfig.copy(plotEyeChart = effective)
+        settingsRepository.save(updated)
+        _uiState.update { it.copy(endpointConfig = updated) }
+        val server = _uiState.value.connectedServer
+        val snapshot = _uiState.value.snapshot
+        if (effective && server != null && snapshot != null) {
+            scheduleHistoryBackfillIfNeeded(server, snapshot, System.currentTimeMillis())
+        }
+    }
+
+    fun requestShaftHistoryWindow(windowSeconds: Int) {
+        val clamped = windowSeconds.coerceIn(60, 86_400)
+        if (clamped > requestedPopoverShaftSeconds) {
+            requestedPopoverShaftSeconds = clamped
+        }
+        val state = _uiState.value
+        val server = state.connectedServer
+        val snapshot = state.snapshot
+        if (server != null && snapshot != null) {
+            scheduleHistoryBackfillIfNeeded(server, snapshot, System.currentTimeMillis())
+        }
+    }
+
     fun clearActionFeedback() {
         _uiState.update { it.copy(actionFeedback = null) }
     }
@@ -269,6 +315,8 @@ class ThermIqViewModel(
             collapsedProbeIds = current.collapsedProbeIds,
             chartMode = current.chartMode,
             chartWindowId = current.chartWindowId,
+            enableEyeChartModes = current.enableEyeChartModes,
+            plotEyeChart = current.plotEyeChart,
         )
         settingsRepository.save(defaults)
         resetHistoryFetchTracking()
@@ -478,12 +526,16 @@ class ThermIqViewModel(
         val activeShaftProfile = (state.chartChannel as? ChartChannel.ShaftProfile)?.let { req ->
             snapshot.probes.any { it.id == req.probeId }
         } == true
-        val needsShaft = state.chartMode == ChartMode.PREDICTION || hasActiveTargets || activeShaftProfile
+        val needsShaft = state.effectiveChartMode == ChartMode.PREDICTION ||
+            hasActiveTargets ||
+            activeShaftProfile ||
+            state.plotEyeChart ||
+            requestedPopoverShaftSeconds > 0
         val predictionSeconds = if (needsShaft) computePredictionHistorySeconds(snapshot.probes, nowMs) else 0
         val selectedSeconds = state.chartWindow.windowSeconds
         val windowSeconds = when {
-            state.chartMode == ChartMode.PREDICTION -> predictionSeconds
-            needsShaft -> max(selectedSeconds, predictionSeconds)
+            state.effectiveChartMode == ChartMode.PREDICTION -> max(predictionSeconds, requestedPopoverShaftSeconds)
+            needsShaft -> max(max(selectedSeconds, predictionSeconds), requestedPopoverShaftSeconds)
             else -> selectedSeconds
         }
         return HistoryFetchPlan(

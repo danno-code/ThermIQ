@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { LineChart, type LineSeriesOption } from 'echarts/charts'
 import {
-  AriaComponent, GridComponent, LegendComponent, MarkLineComponent, TooltipComponent,
+  AriaComponent, GridComponent, LegendComponent, LegendScrollComponent, MarkLineComponent, TooltipComponent,
 } from 'echarts/components'
 import { init, use, type EChartsType } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
@@ -15,9 +15,15 @@ import {
   computePredictionHistorySeconds, computePredictionWindow, formatPredictionSummary, predictProbe,
   type PredictionWindow, type ProbePrediction,
 } from './prediction.ts'
+import {
+  PROFILE_DEPTH_SERIES, buildEyeChartSeriesEntries, resolveEyeChartMode,
+} from './probeOverlay.ts'
 import type { Snapshot, Unit } from './telemetry.ts'
 
-use([AriaComponent, GridComponent, LegendComponent, MarkLineComponent, LineChart, TooltipComponent, CanvasRenderer])
+use([
+  AriaComponent, GridComponent, LegendComponent, LegendScrollComponent, MarkLineComponent,
+  LineChart, TooltipComponent, CanvasRenderer,
+])
 
 type Channel = HistoryChannel | `profile:${string}`
 type ChartMode = 'standard' | 'scroll' | 'prediction'
@@ -37,14 +43,6 @@ type PredictionFit = {
 }
 
 const colors = ['#67ddc7', '#8eb9ff', '#e5a2f5', '#ffbe76']
-const PROFILE_DEPTH_SERIES = [
-  { key: 'core', label: 'Food core', sensorType: 'food_core' as const, sensorIndex: null, color: '#ffbf85', width: 2.5 },
-  { key: 's0', label: 'Shaft 1 (tip)', sensorType: 'internal_shaft' as const, sensorIndex: 0, color: '#67ddc7', width: 1.8 },
-  { key: 's1', label: 'Shaft 2', sensorType: 'internal_shaft' as const, sensorIndex: 1, color: '#8eb9ff', width: 1.8 },
-  { key: 's2', label: 'Shaft 3', sensorType: 'internal_shaft' as const, sensorIndex: 2, color: '#c3a6ff', width: 1.8 },
-  { key: 's3', label: 'Shaft 4 (outer)', sensorType: 'internal_shaft' as const, sensorIndex: 3, color: '#e5a2f5', width: 1.8 },
-  { key: 'amb', label: 'Ambient', sensorType: 'ambient' as const, sensorIndex: null, color: '#9fb0c0', width: 1.6 },
-] as const
 const PREDICTION_HISTORY_WINDOW_MS = 4 * 60 * 60 * 1000
 
 function escapeHtml(value: string): string {
@@ -111,6 +109,8 @@ export default function TemperatureChart({
   saved = false,
   timeline,
   readOnly = false,
+  eyeChartModesEnabled = false,
+  onWindowChange,
   onPredictionsChange,
   onStartAllOnHeat,
 }: {
@@ -119,6 +119,8 @@ export default function TemperatureChart({
   saved?: boolean
   timeline?: Timeline
   readOnly?: boolean
+  eyeChartModesEnabled?: boolean
+  onWindowChange?: (windowId: HistoryWindowId) => void
   onPredictionsChange?: (predictions: Record<string, ProbePrediction>) => void
   onStartAllOnHeat?: () => Promise<void>
 }) {
@@ -128,9 +130,17 @@ export default function TemperatureChart({
   const [channel, setChannel] = useState<Channel>('food_core')
   const [windowId, setWindowId] = useState<HistoryWindowId>('10m')
   const [mode, setMode] = useState<ChartMode>('standard')
+  const [plotEyeChart, setPlotEyeChart] = useState(false)
   const [startingAll, setStartingAll] = useState(false)
-  const effectiveMode: ChartMode = saved ? 'standard' : mode
+  const activeEyeChart = !saved && eyeChartModesEnabled && plotEyeChart
+  const effectiveMode: ChartMode = saved ? 'standard' : resolveEyeChartMode(mode, activeEyeChart)
   const previousMode = useRef<ChartMode>(effectiveMode)
+
+  useEffect(() => {
+    if (!eyeChartModesEnabled && plotEyeChart) {
+      setPlotEyeChart(false)
+    }
+  }, [eyeChartModesEnabled, plotEyeChart])
   const [serverHistory, setServerHistory] = useState<{
     snapshots: Snapshot[]; bucketSeconds: number; version: number
   }>({
@@ -153,7 +163,9 @@ export default function TemperatureChart({
     (probe) => probe.prediction_started_at != null || probe.target_temp_c != null,
   )
   const shouldRunPredictions = !saved && probes.length > 0
-  const needsShaftHistory = !saved && (effectiveMode === 'prediction' || hasActiveTargets || isShaftProfile)
+  const needsShaftHistory = !saved && (
+    effectiveMode === 'prediction' || hasActiveTargets || isShaftProfile || activeEyeChart
+  )
   const predictionHistorySeconds = needsShaftHistory ? computePredictionHistorySeconds(probes, nowMs) : 0
   const fetchWindowSeconds = effectiveMode === 'prediction'
     ? predictionHistorySeconds
@@ -259,11 +271,13 @@ export default function TemperatureChart({
   const validTimestamps = visibleHistory.flatMap((snapshot) => (
     snapshot.readings.some((entry) => (
       entry.quality === 'valid' && (
-        isShaftProfile
-          ? entry.probe_id === activeProfileProbe.id && (
-            entry.sensor_type === 'food_core' || entry.sensor_type === 'internal_shaft' || entry.sensor_type === 'ambient'
-          )
-          : entry.sensor_type === effectiveChannel
+        activeEyeChart
+          ? entry.sensor_type === 'food_core' || entry.sensor_type === 'internal_shaft' || entry.sensor_type === 'ambient'
+          : isShaftProfile
+            ? entry.probe_id === activeProfileProbe.id && (
+              entry.sensor_type === 'food_core' || entry.sensor_type === 'internal_shaft' || entry.sensor_type === 'ambient'
+            )
+            : entry.sensor_type === effectiveChannel
       )
     ))
       ? [Date.parse(snapshot.observed_at)]
@@ -284,9 +298,10 @@ export default function TemperatureChart({
       subtitle = `No valid readings in the last ${selectedWindow.label} · ${sourceLabel}`
     } else {
       const spanMs = Math.min(selectedWindow.ms, Math.max(0, anchorNow - earliestValid))
+      const eyeTag = activeEyeChart ? 'Eye chart (all sensors) · ' : ''
       subtitle = spanMs < selectedWindow.ms * 0.9
-        ? `Showing last ${formatHistorySpan(spanMs)} (of ${selectedWindow.label} requested) · ${sourceLabel}`
-        : `Last ${selectedWindow.label} · ${sourceLabel}`
+        ? `${eyeTag}Showing last ${formatHistorySpan(spanMs)} (of ${selectedWindow.label} requested) · ${sourceLabel}`
+        : `${eyeTag}Last ${selectedWindow.label} · ${sourceLabel}`
     }
   }
 
@@ -579,29 +594,37 @@ export default function TemperatureChart({
     }
 
     const baseChannel: HistoryChannel = effectiveChannel === 'ambient' ? 'ambient' : 'food_core'
-    const rawEntries = isShaftProfile && activeProfileProbe
-      ? PROFILE_DEPTH_SERIES.map((depth) => ({
-        id: `${activeProfileProbe.id}:${depth.key}`,
-        name: depth.label,
-        color: depth.color,
-        width: depth.width,
-        data: buildProbeSeriesData(visibleHistory, activeProfileProbe.id, depth.sensorType, unit, {
-          saved,
-          recentCutoff,
-          stride,
-          bucketSeconds: serverHistory.bucketSeconds,
-          sensorIndex: depth.sensorIndex,
-        }),
-      }))
-      : activeProbes.map((probe, index) => ({
-        id: probe.id,
-        name: probe.name,
-        color: colors[index % colors.length],
-        width: 2,
-        data: buildProbeSeriesData(visibleHistory, probe.id, baseChannel, unit, {
-          saved, recentCutoff, stride, bucketSeconds: serverHistory.bucketSeconds,
-        }),
-      }))
+    const rawEntries = activeEyeChart
+      ? buildEyeChartSeriesEntries(visibleHistory, activeProbes, unit, {
+        recentCutoff,
+        stride,
+        bucketSeconds: serverHistory.bucketSeconds,
+      })
+      : isShaftProfile && activeProfileProbe
+        ? PROFILE_DEPTH_SERIES.map((depth) => ({
+          id: `${activeProfileProbe.id}:${depth.key}`,
+          name: depth.label,
+          color: depth.color,
+          width: depth.width,
+          dashed: false,
+          data: buildProbeSeriesData(visibleHistory, activeProfileProbe.id, depth.sensorType, unit, {
+            saved,
+            recentCutoff,
+            stride,
+            bucketSeconds: serverHistory.bucketSeconds,
+            sensorIndex: depth.sensorIndex,
+          }),
+        }))
+        : activeProbes.map((probe, index) => ({
+          id: probe.id,
+          name: probe.name,
+          color: colors[index % colors.length],
+          width: 2,
+          dashed: false,
+          data: buildProbeSeriesData(visibleHistory, probe.id, baseChannel, unit, {
+            saved, recentCutoff, stride, bucketSeconds: serverHistory.bucketSeconds,
+          }),
+        }))
 
     const scrollAnchorMs = isScroll
       ? computeScrollAnchorMs(scrollNowMs, rawEntries.map((entry) => entry.data), scrollFallbackAnchorMs)
@@ -612,7 +635,11 @@ export default function TemperatureChart({
       name: entry.name,
       type: 'line',
       itemStyle: { color: entry.color },
-      lineStyle: { color: entry.color, width: entry.width },
+      lineStyle: {
+        color: entry.color,
+        width: entry.width,
+        ...(entry.dashed ? { type: 'dashed' as const, opacity: 0.9 } : {}),
+      },
       markLine: index === 0 && timeline ? {
         symbol: 'none',
         animation: false,
@@ -637,7 +664,17 @@ export default function TemperatureChart({
         trigger: 'axis',
         formatter: (params: unknown) => formatScrollTooltip(params, scrollAnchorMs, unit),
       } : { trigger: 'axis' },
-      legend: { top: 6, data: rawEntries.map((entry) => entry.name), textStyle: { color: '#d1dbe4' } },
+      legend: activeEyeChart
+        ? {
+          type: 'scroll',
+          top: 6,
+          data: rawEntries.map((entry) => entry.name),
+          textStyle: { color: '#d1dbe4' },
+          pageIconColor: '#66e0ca',
+          pageIconInactiveColor: '#455462',
+          pageTextStyle: { color: '#b1bfcd' },
+        }
+        : { top: 6, data: rawEntries.map((entry) => entry.name), textStyle: { color: '#d1dbe4' } },
       grid: { left: 60, right: 22, top: 52, bottom: 34 },
       xAxis: isScroll ? {
         type: 'value',
@@ -669,7 +706,7 @@ export default function TemperatureChart({
       series,
     }, modeChanged ? { notMerge: true } : { replaceMerge: ['series'] })
   }, [
-    activeProfileProbe, effectiveChannel, effectiveMode, isShaftProfile,
+    activeEyeChart, activeProfileProbe, effectiveChannel, effectiveMode, isShaftProfile,
     latestFeed, predictionFit, predictionLiveNowMs,
     recentCutoff, saved, scrollFallbackAnchorMs, scrollNowMs,
     selectedWindow.ms, selectedWindow.tickMs, serverHistory.bucketSeconds, stride,
@@ -696,9 +733,24 @@ export default function TemperatureChart({
         <div className="session-controls">
           {!saved && (
             <>
-              <label>
+              {eyeChartModesEnabled && (
+                <label className="eye-chart-toggle">
+                  <input
+                    type="checkbox"
+                    checked={plotEyeChart}
+                    onChange={(event) => setPlotEyeChart(event.target.checked)}
+                  />
+                  Plot the eye chart
+                </label>
+              )}
+              <label className={activeEyeChart ? 'control-disabled' : undefined}>
                 Mode
-                <select value={mode} onChange={(event) => setMode(event.target.value as ChartMode)}>
+                <select
+                  value={activeEyeChart ? 'scroll' : mode}
+                  disabled={activeEyeChart}
+                  title={activeEyeChart ? 'Eye chart forces Scrolling mode' : undefined}
+                  onChange={(event) => setMode(event.target.value as ChartMode)}
+                >
                   <option value="standard">Standard</option>
                   <option value="scroll">Scrolling</option>
                   <option value="prediction">Prediction</option>
@@ -710,7 +762,11 @@ export default function TemperatureChart({
                   value={windowId}
                   disabled={effectiveMode === 'prediction'}
                   title={effectiveMode === 'prediction' ? 'Window is auto-sized in Prediction mode' : undefined}
-                  onChange={(event) => setWindowId(event.target.value as HistoryWindowId)}
+                  onChange={(event) => {
+                    const nextId = event.target.value as HistoryWindowId
+                    setWindowId(nextId)
+                    onWindowChange?.(nextId)
+                  }}
                 >
                   {HISTORY_WINDOWS.map((option) => (
                     <option key={option.id} value={option.id}>{option.label}</option>
@@ -719,9 +775,14 @@ export default function TemperatureChart({
               </label>
             </>
           )}
-          <label>
+          <label className={activeEyeChart ? 'control-disabled' : undefined}>
             Channel
-            <select value={effectiveChannel} onChange={(event) => setChannel(event.target.value as Channel)}>
+            <select
+              value={effectiveChannel}
+              disabled={activeEyeChart}
+              title={activeEyeChart ? 'All sensors are plotted in Eye chart mode' : undefined}
+              onChange={(event) => setChannel(event.target.value as Channel)}
+            >
               <option value="food_core">Food core</option>
               <option value="ambient">Ambient</option>
               {probes.length > 0 && (

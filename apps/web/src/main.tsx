@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { batteryStatus, formatTemperature, type Reading, type Snapshot, type Unit } from './telemetry.ts'
-import { recordSnapshot } from './history.ts'
+import { recordSnapshot, type HistoryWindowId } from './history.ts'
 import {
   createCookAlertTracker, dispatchBrowserNotification, evaluateCookAlerts,
   playAlertChime, unlockAndRequestAlertPermissions, type CookAlertEvent,
@@ -9,6 +9,7 @@ import {
 import type { ProbePrediction } from './prediction.ts'
 import BluetoothScan from './BluetoothScan.tsx'
 import ProbePredictionControl, { type ProbePredictionPayload } from './ProbePredictionControl.tsx'
+import ProbeSensorModal from './ProbeSensorModal.tsx'
 import ProbeSettings from './ProbeSettings.tsx'
 import PublicCook from './PublicCook.tsx'
 import CookSessions from './CookSessions.tsx'
@@ -54,6 +55,15 @@ function App() {
       return false
     }
   })
+  const [eyeChartModesEnabled, setEyeChartModesEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('thermiq.eyeChartModesEnabled') === '1'
+    } catch {
+      return false
+    }
+  })
+  const [activeSensorPlotProbeId, setActiveSensorPlotProbeId] = useState<string | null>(null)
+  const [chartWindowId, setChartWindowId] = useState<HistoryWindowId>('10m')
   const [activeAlerts, setActiveAlerts] = useState<CookAlertEvent[]>([])
   const alertTrackerRef = useRef(createCookAlertTracker())
 
@@ -88,6 +98,16 @@ function App() {
     if (next) {
       alertTrackerRef.current = createCookAlertTracker()
       void unlockAndRequestAlertPermissions()
+    }
+  }
+
+  function toggleEyeChartModes() {
+    const next = !eyeChartModesEnabled
+    setEyeChartModesEnabled(next)
+    try {
+      window.localStorage.setItem('thermiq.eyeChartModesEnabled', next ? '1' : '0')
+    } catch {
+      // Ignore storage failures
     }
   }
 
@@ -259,6 +279,15 @@ function App() {
           <button
             type="button"
             className="alerts-toggle"
+            aria-pressed={eyeChartModesEnabled}
+            title="Enable multi-sensor eye chart plotting across all probes"
+            onClick={toggleEyeChartModes}
+          >
+            Eye chart {eyeChartModesEnabled ? 'On' : 'Off'}
+          </button>
+          <button
+            type="button"
+            className="alerts-toggle"
             aria-pressed={alertsEnabled}
             title="Toggle 2-minute heads-up, target reached, and probe offline audio/browser alerts"
             onClick={toggleAlerts}
@@ -325,16 +354,26 @@ function App() {
                   <article key={probe.id}>
                     <div className="probe-header">
                       <h2>{probe.name}</h2>
-                      {battery && (
-                        <span
-                          className={`battery-badge${battery.low ? ' battery-low' : ''}${battery.stale ? ' battery-stale' : ''}`}
-                          aria-label={battery.label}
-                          title={battery.label}
+                      <div className="probe-header-actions">
+                        <button
+                          type="button"
+                          className="compact-btn"
+                          title={`Open multi-sensor plot for ${probe.name}`}
+                          onClick={() => setActiveSensorPlotProbeId(probe.id)}
                         >
-                          <BatteryIcon percent={battery.percent} />
-                          <span>{battery.text}</span>
-                        </span>
-                      )}
+                          Sensor plot
+                        </button>
+                        {battery && (
+                          <span
+                            className={`battery-badge${battery.low ? ' battery-low' : ''}${battery.stale ? ' battery-stale' : ''}`}
+                            aria-label={battery.label}
+                            title={battery.label}
+                          >
+                            <BatteryIcon percent={battery.percent} />
+                            <span>{battery.text}</span>
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <dl>
                       <div className="core"><dt>Food core</dt><dd>{temperature(core, unit)}</dd></div>
@@ -376,11 +415,26 @@ function App() {
             history={history}
             unit={unit}
             readOnly={access !== 'owner'}
+            eyeChartModesEnabled={eyeChartModesEnabled}
+            onWindowChange={setChartWindowId}
             onPredictionsChange={handlePredictionsChange}
             onStartAllOnHeat={startAllOnHeat}
           />
         </Suspense>
       )}
+      {activeSensorPlotProbeId && (() => {
+        const activeProbe = snapshot?.probes.find((item) => item.id === activeSensorPlotProbeId)
+        if (!activeProbe) return null
+        return (
+          <ProbeSensorModal
+            probe={activeProbe}
+            history={history}
+            unit={unit}
+            initialWindowId={chartWindowId}
+            onClose={() => setActiveSensorPlotProbeId(null)}
+          />
+        )
+      })()}
       {access === 'viewer' && <PublicCook snapshot={snapshot} unit={unit} />}
       {access === 'owner' && <>
         <CookSessions unit={unit} profiles={profiles} liveHistory={history} snapshot={snapshot}

@@ -84,6 +84,9 @@ fun DashboardScreen(
     onChartModeChange: (ChartMode) -> Unit,
     onChartWindowChange: (String) -> Unit,
     onChartChannelChange: (ChartChannel) -> Unit,
+    onEnableEyeChartModesChange: (Boolean) -> Unit,
+    onPlotEyeChartChange: (Boolean) -> Unit,
+    onEnsureShaftHistory: (Int) -> Unit,
     onStartAllOnHeat: () -> Unit,
     onReconnect: () -> Unit,
     onDebugModeChange: (Boolean) -> Unit,
@@ -108,6 +111,7 @@ fun DashboardScreen(
     var showSettings by remember { mutableStateOf(false) }
     var targetProbe by remember { mutableStateOf<ProbeInfo?>(null) }
     var renameProbe by remember { mutableStateOf<ProbeInfo?>(null) }
+    var sensorPlotProbeId by remember { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(state.actionFeedback) {
@@ -304,6 +308,7 @@ fun DashboardScreen(
                                 onEditTarget = { targetProbe = probe },
                                 onStartOnHeat = { onStartProbeOnHeat(probe.id) },
                                 onClearOnHeat = { onClearProbeOnHeat(probe.id) },
+                                onOpenSensorPlot = { sensorPlotProbeId = probe.id },
                                 onRename = { renameProbe = probe },
                             )
                         }
@@ -318,16 +323,19 @@ fun DashboardScreen(
                         liveHistory = state.rollingHistory,
                         serverHistory = state.serverHistorySnapshots,
                         serverBucketSeconds = state.serverBucketSeconds,
-                        mode = state.chartMode,
+                        mode = state.effectiveChartMode,
                         selectedWindow = state.chartWindow,
                         channel = state.chartChannel,
                         unit = state.endpointConfig.unit,
                         readOnly = state.isReadOnly,
+                        enableEyeChartModes = state.enableEyeChartModes,
+                        plotEyeChart = state.plotEyeChart,
                         predictionFit = state.predictionFit,
                         actionBusy = state.isActionBusy,
                         onModeChange = onChartModeChange,
                         onWindowChange = onChartWindowChange,
                         onChannelChange = onChartChannelChange,
+                        onPlotEyeChartChange = onPlotEyeChartChange,
                         onStartAllOnHeat = onStartAllOnHeat,
                     )
                 }
@@ -360,6 +368,7 @@ fun DashboardScreen(
             latestAttempts = state.latestAttempts,
             onDismiss = { showSettings = false },
             onDebugModeChange = onDebugModeChange,
+            onEnableEyeChartModesChange = onEnableEyeChartModesChange,
             onSave = { internalText, externalText ->
                 showSettings = false
                 onSaveEndpoints(internalText, externalText)
@@ -393,6 +402,23 @@ fun DashboardScreen(
                 onRenameProbe(probe.id, newName)
             },
         )
+    }
+
+    sensorPlotProbeId?.let { activeId ->
+        val activeProbe = state.snapshot?.probes?.firstOrNull { it.id == activeId }
+        if (activeProbe != null) {
+            ProbeSensorPopoverDialog(
+                probe = activeProbe,
+                liveHistory = state.rollingHistory,
+                serverHistory = state.serverHistorySnapshots,
+                serverBucketSeconds = state.serverBucketSeconds,
+                unit = state.endpointConfig.unit,
+                initialWindowId = state.chartWindow.id,
+                prediction = state.predictionsByProbe[activeProbe.id],
+                onEnsureShaftHistory = onEnsureShaftHistory,
+                onDismiss = { sensorPlotProbeId = null },
+            )
+        }
     }
 }
 
@@ -576,6 +602,7 @@ private fun ProbeCard(
     onEditTarget: () -> Unit,
     onStartOnHeat: () -> Unit,
     onClearOnHeat: () -> Unit,
+    onOpenSensorPlot: () -> Unit,
     onRename: () -> Unit,
 ) {
     val core = readings.firstOrNull { it.sensor_type == "food_core" }
@@ -843,12 +870,18 @@ private fun ProbeCard(
                         }
                     }
 
-                    if (!readOnly) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenSensorPlot,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         ) {
+                            Text("Sensor plot")
+                        }
+                        if (!readOnly) {
                             if (!onHeat) {
                                 Button(
                                     onClick = onStartOnHeat,

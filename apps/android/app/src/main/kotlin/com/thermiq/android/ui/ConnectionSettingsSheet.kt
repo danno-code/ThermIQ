@@ -45,6 +45,7 @@ fun ConnectionSettingsSheet(
     latestAttempts: List<CandidateAttempt>,
     onDismiss: () -> Unit,
     onDebugModeChange: (Boolean) -> Unit,
+    onEnableEyeChartModesChange: (Boolean) -> Unit,
     onSave: (internalHostsText: String, externalUrl: String) -> Unit,
     onResetDefaults: () -> Unit,
 ) {
@@ -91,6 +92,34 @@ fun ConnectionSettingsSheet(
                 Switch(
                     checked = config.debugMode,
                     onCheckedChange = onDebugModeChange,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ThermIqColors.Background, RoundedCornerShape(10.dp))
+                    .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Enable eye chart modes",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ThermIqColors.TextPrimary,
+                    )
+                    Text(
+                        text = "Allow plotting ambient and all 4 internal sensors across every probe on one chart",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ThermIqColors.TextSecondary,
+                    )
+                }
+                Switch(
+                    checked = config.enableEyeChartModes,
+                    onCheckedChange = onEnableEyeChartModesChange,
                 )
             }
 

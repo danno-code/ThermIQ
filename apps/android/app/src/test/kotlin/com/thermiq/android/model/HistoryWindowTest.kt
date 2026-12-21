@@ -1,5 +1,7 @@
 package com.thermiq.android.model
 
+import com.thermiq.android.ui.buildEyeChartLegendGroups
+import com.thermiq.android.ui.buildEyeChartPlotSeries
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -108,6 +110,45 @@ class HistoryWindowTest {
         assertEquals("-1h 30m", formatRelativeOffset(-90L * 60_000L))
         assertEquals("20:00", formatRelativeAxisTick(0L, baseMs) { "20:00" })
         assertEquals("-10m", formatRelativeAxisTick(-10L * 60_000L, baseMs) { "20:00" })
+    }
+
+    @Test
+    fun eyeChartPlotSeriesIncludesAllSensorsDashesAmbientAndOmitsEmpty() {
+        val iso = Instant.ofEpochMilli(baseMs).toString()
+        val probes = listOf(
+            ProbeInfo(id = "p1", name = "Probe 1"),
+            ProbeInfo(id = "p2", name = "Probe 2"),
+        )
+        val snapshot = TelemetrySnapshot(
+            source = "ble",
+            device_id = "ble-relay",
+            observed_at = iso,
+            probes = probes,
+            readings = listOf(
+                SensorReading("p1", "p1-core", "food_core", null, 55.0, null, iso, "valid"),
+                SensorReading("p1", "p1-amb", "ambient", null, 125.0, null, iso, "valid"),
+                SensorReading("p1", "p1-s0", "internal_shaft", 0, 57.0, null, iso, "valid"),
+                SensorReading("p1", "p1-s1", "internal_shaft", 1, 61.0, null, iso, "valid"),
+                SensorReading("p1", "p1-s2", "internal_shaft", 2, 68.0, null, iso, "valid"),
+                SensorReading("p1", "p1-s3", "internal_shaft", 3, 76.0, null, iso, "valid"),
+                SensorReading("p2", "p2-core", "food_core", null, 49.0, null, iso, "valid"),
+                SensorReading("p2", "p2-amb", "ambient", null, 124.0, null, iso, "valid"),
+            ),
+        )
+        val series = buildEyeChartPlotSeries(listOf(snapshot), probes, TemperatureUnit.C)
+        assertEquals(8, series.size)
+        assertEquals(
+            listOf("p1:core", "p1:s0", "p1:s1", "p1:s2", "p1:s3", "p1:amb", "p2:core", "p2:amb"),
+            series.map { it.id },
+        )
+        assertTrue(series.first { it.id == "p1:amb" }.dashed)
+        assertTrue(!series.first { it.id == "p1:core" }.dashed)
+        assertTrue(series.first { it.id == "p1:core" }.color != series.first { it.id == "p2:core" }.color)
+
+        val groups = buildEyeChartLegendGroups(probes, series)
+        assertEquals(2, groups.size)
+        assertEquals("Core, S1, S2, S3, S4, Amb", groups[0].sensorSummary)
+        assertEquals("Core, Amb", groups[1].sensorSummary)
     }
 
     private fun snap(

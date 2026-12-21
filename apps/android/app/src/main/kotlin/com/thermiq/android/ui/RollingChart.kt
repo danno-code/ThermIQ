@@ -23,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -83,40 +85,6 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-private data class ProfileDepthCurve(
-    val key: String,
-    val label: String,
-    val sensorType: String,
-    val sensorIndex: Int?,
-    val color: Color,
-    val strokeDp: Float,
-)
-
-private val PROFILE_DEPTH_CURVES = listOf(
-    ProfileDepthCurve("core", "Food core", "food_core", null, Color(0xFFFFBF85), 2.5f),
-    ProfileDepthCurve("s0", "Shaft 1 (tip)", "internal_shaft", 0, Color(0xFF67DDC7), 1.8f),
-    ProfileDepthCurve("s1", "Shaft 2", "internal_shaft", 1, Color(0xFF8EB9FF), 1.8f),
-    ProfileDepthCurve("s2", "Shaft 3", "internal_shaft", 2, Color(0xFFC3A6FF), 1.8f),
-    ProfileDepthCurve("s3", "Shaft 4 (outer)", "internal_shaft", 3, Color(0xFFE5A2F5), 1.8f),
-    ProfileDepthCurve("amb", "Ambient", "ambient", null, Color(0xFF9FB0C0), 1.6f),
-)
-
-private data class PlotSeries(
-    val id: String,
-    val label: String,
-    val color: Color,
-    val strokeDp: Float,
-    val dashed: Boolean,
-    val points: List<TimedPoint>,
-    val showInLegend: Boolean = true,
-)
-
-private data class TargetMarkerLine(
-    val valueDisplay: Double,
-    val color: Color,
-    val label: String,
-)
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RollingTemperatureChart(
@@ -128,15 +96,20 @@ fun RollingTemperatureChart(
     channel: ChartChannel,
     unit: TemperatureUnit,
     readOnly: Boolean,
+    enableEyeChartModes: Boolean,
+    plotEyeChart: Boolean,
     predictionFit: PredictionFit?,
     actionBusy: Boolean,
     onModeChange: (ChartMode) -> Unit,
     onWindowChange: (String) -> Unit,
     onChannelChange: (ChartChannel) -> Unit,
+    onPlotEyeChartChange: (Boolean) -> Unit,
     onStartAllOnHeat: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val nowMs = remember(liveHistory.lastOrNull()?.observed_at, serverHistory.size, mode, selectedWindow.id, predictionFit?.fitTimeMs) {
+    val activeEyeChart = enableEyeChartModes && plotEyeChart
+    val effectiveMode = if (activeEyeChart) ChartMode.SCROLLING else mode
+    val nowMs = remember(liveHistory.lastOrNull()?.observed_at, serverHistory.size, effectiveMode, selectedWindow.id, predictionFit?.fitTimeMs) {
         System.currentTimeMillis()
     }
     val latestFeed = liveHistory.lastOrNull() ?: serverHistory.lastOrNull()
@@ -150,9 +123,9 @@ fun RollingTemperatureChart(
     } else {
         channel
     }
-    val isShaftProfile = activeProfileProbe != null
-    val isPrediction = mode == ChartMode.PREDICTION
-    val isScroll = mode == ChartMode.SCROLLING
+    val isShaftProfile = !activeEyeChart && activeProfileProbe != null
+    val isPrediction = effectiveMode == ChartMode.PREDICTION
+    val isScroll = effectiveMode == ChartMode.SCROLLING
 
     val predictionHistorySeconds = if (isPrediction) computePredictionHistorySeconds(probes, nowMs) else 0
     val mergeMs = if (isPrediction) {
@@ -171,19 +144,23 @@ fun RollingTemperatureChart(
     }
     val visibleHistory = merged.snapshots
 
-    val validTimestamps = remember(visibleHistory, effectiveChannel, activeProfileProbe?.id) {
+    val validTimestamps = remember(visibleHistory, effectiveChannel, activeProfileProbe?.id, activeEyeChart) {
         visibleHistory.mapNotNull { snapshot ->
             val hasMatch = snapshot.readings.any { entry ->
                 entry.quality == "valid" && entry.temperature_c != null && entry.temperature_c.isFinite() &&
-                    if (isShaftProfile && activeProfileProbe != null) {
-                        entry.probe_id == activeProfileProbe.id && (
+                    when {
+                        activeEyeChart -> entry.sensor_type == "food_core" ||
+                            entry.sensor_type == "internal_shaft" ||
+                            entry.sensor_type == "ambient"
+                        isShaftProfile -> entry.probe_id == activeProfileProbe.id && (
                             entry.sensor_type == "food_core" ||
                                 entry.sensor_type == "internal_shaft" ||
                                 entry.sensor_type == "ambient"
                             )
-                    } else {
-                        val targetType = if (effectiveChannel is ChartChannel.Ambient) "ambient" else "food_core"
-                        entry.sensor_type == targetType
+                        else -> {
+                            val targetType = if (effectiveChannel is ChartChannel.Ambient) "ambient" else "food_core"
+                            entry.sensor_type == targetType
+                        }
                     }
             }
             if (hasMatch) parseUtcInstant(snapshot.observed_at)?.toEpochMilli() else null
@@ -208,10 +185,11 @@ fun RollingTemperatureChart(
         earliestValid == null -> "No valid readings in the last ${selectedWindow.label} · $sourceLabel"
         else -> {
             val spanMs = minOf(selectedWindow.durationMs, max(0L, anchorNow - earliestValid))
+            val eyeTag = if (activeEyeChart) "Eye chart (all sensors) · " else ""
             if (spanMs < selectedWindow.durationMs * 0.9) {
-                "Showing last ${formatHistorySpan(spanMs)} (of ${selectedWindow.label} requested) · $sourceLabel"
+                "${eyeTag}Showing last ${formatHistorySpan(spanMs)} (of ${selectedWindow.label} requested) · $sourceLabel"
             } else {
-                "Last ${selectedWindow.label} · $sourceLabel"
+                "${eyeTag}Last ${selectedWindow.label} · $sourceLabel"
             }
         }
     }
@@ -235,7 +213,7 @@ fun RollingTemperatureChart(
     }
 
     if (isPrediction) {
-        if (isShaftProfile && activeProfileProbe != null) {
+        if (isShaftProfile) {
             val pred = predictionsByProbe[activeProfileProbe.id]
             PROFILE_DEPTH_CURVES.forEach { depth ->
                 val actual = buildProbeSeriesData(
@@ -392,8 +370,16 @@ fun RollingTemperatureChart(
         }
     } else {
         val baseType = if (effectiveChannel is ChartChannel.Ambient) "ambient" else "food_core"
-        val rawEntries = if (isShaftProfile && activeProfileProbe != null) {
-            PROFILE_DEPTH_CURVES.map { depth ->
+        val rawEntries = when {
+            activeEyeChart -> buildEyeChartPlotSeries(
+                snapshots = visibleHistory,
+                probes = probes,
+                unit = unit,
+                recentCutoffMs = merged.recentCutoffMs,
+                stride = merged.stride,
+                bucketSeconds = serverBucketSeconds,
+            )
+            isShaftProfile -> PROFILE_DEPTH_CURVES.map { depth ->
                 PlotSeries(
                     id = "${activeProfileProbe.id}:${depth.key}",
                     label = depth.label,
@@ -412,8 +398,7 @@ fun RollingTemperatureChart(
                     ),
                 )
             }
-        } else {
-            probes.mapIndexed { idx, probe ->
+            else -> probes.mapIndexed { idx, probe ->
                 PlotSeries(
                     id = probe.id,
                     label = probe.name,
@@ -467,7 +452,9 @@ fun RollingTemperatureChart(
     val yMax = ceil((rawMax + yPad) / 5.0) * 5.0
     val ySpan = (yMax - yMin).coerceAtLeast(5.0)
 
-    var scrubFraction by remember(mode, selectedWindow.id, effectiveChannel) { mutableStateOf<Float?>(null) }
+    var scrubFraction by remember(effectiveMode, selectedWindow.id, effectiveChannel, activeEyeChart) {
+        mutableStateOf<Float?>(null)
+    }
 
     Column(
         modifier = modifier
@@ -491,16 +478,50 @@ fun RollingTemperatureChart(
             )
         }
 
-        // Controls row: Mode, Window, Channel, All on heat now
+        // Controls row: Eye chart checkbox, Mode, Window, Channel, All on heat now
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (enableEyeChartModes) {
+                Row(
+                    modifier = Modifier
+                        .background(
+                            if (activeEyeChart) ThermIqColors.TealContainer else ThermIqColors.Background,
+                            RoundedCornerShape(8.dp),
+                        )
+                        .border(
+                            1.dp,
+                            if (activeEyeChart) ThermIqColors.TealBorder else ThermIqColors.Border,
+                            RoundedCornerShape(8.dp),
+                        )
+                        .clickable { onPlotEyeChartChange(!plotEyeChart) }
+                        .padding(end = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = activeEyeChart,
+                        onCheckedChange = onPlotEyeChartChange,
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = ThermIqColors.Teal,
+                            checkmarkColor = ThermIqColors.Background,
+                        ),
+                        modifier = Modifier.size(34.dp),
+                    )
+                    Text(
+                        text = "Plot the eye chart",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (activeEyeChart) ThermIqColors.TealText else ThermIqColors.TextPrimary,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
+
             ChartDropdownSelector(
                 label = "Mode",
-                selectedText = mode.label,
-                enabled = true,
+                selectedText = if (activeEyeChart) ChartMode.SCROLLING.label else mode.label,
+                enabled = !activeEyeChart,
                 options = ChartMode.entries.map { it.id to it.label },
                 onSelect = { id -> onModeChange(ChartMode.fromId(id)) },
             )
@@ -514,7 +535,8 @@ fun RollingTemperatureChart(
             )
 
             val channelLabel = when {
-                isShaftProfile && activeProfileProbe != null -> "${activeProfileProbe.name} (6 curves)"
+                activeEyeChart -> "All sensors"
+                isShaftProfile -> "${activeProfileProbe.name} (6 curves)"
                 effectiveChannel is ChartChannel.Ambient -> "Ambient"
                 else -> "Food core"
             }
@@ -528,7 +550,7 @@ fun RollingTemperatureChart(
             ChartDropdownSelector(
                 label = "Channel",
                 selectedText = channelLabel,
-                enabled = true,
+                enabled = !activeEyeChart,
                 options = channelOptions,
                 onSelect = { id ->
                     when {
@@ -832,7 +854,7 @@ fun RollingTemperatureChart(
                                 drawCircle(
                                     color = series.color,
                                     radius = 3.dp.toPx(),
-                                    center = lastSingle!!,
+                                    center = lastSingle,
                                 )
                             }
                         }
@@ -876,35 +898,68 @@ fun RollingTemperatureChart(
         }
 
         // Legend & target markers note
-        val legendSeries = plotSeries.filter { it.showInLegend }
-        if (legendSeries.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                legendSeries.forEach { series ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .background(series.color, CircleShape),
-                        )
-                        Text(
-                            text = series.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ThermIqColors.TextSecondary,
-                        )
+        if (activeEyeChart) {
+            val groups = buildEyeChartLegendGroups(probes, plotSeries)
+            if (groups.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    groups.forEach { group ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .background(group.accentColor, CircleShape),
+                            )
+                            Text(
+                                text = "${group.probeName} (${group.sensorSummary})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ThermIqColors.TextSecondary,
+                            )
+                        }
                     }
-                }
-                if (isPrediction) {
                     Text(
-                        text = "· Dashed = projected · Dotted = on heat / target",
+                        text = "· Dashed = ambient",
                         style = MaterialTheme.typography.labelSmall,
                         color = ThermIqColors.TextMuted,
                     )
+                }
+            }
+        } else {
+            val legendSeries = plotSeries.filter { it.showInLegend }
+            if (legendSeries.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    legendSeries.forEach { series ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .background(series.color, CircleShape),
+                            )
+                            Text(
+                                text = series.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ThermIqColors.TextSecondary,
+                            )
+                        }
+                    }
+                    if (isPrediction) {
+                        Text(
+                            text = "· Dashed = projected · Dotted = on heat / target",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ThermIqColors.TextMuted,
+                        )
+                    }
                 }
             }
         }

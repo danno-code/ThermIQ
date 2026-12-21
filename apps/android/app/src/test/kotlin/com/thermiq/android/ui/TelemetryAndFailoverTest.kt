@@ -392,6 +392,56 @@ class TelemetryAndFailoverTest {
         assertEquals(ChartMode.PREDICTION, vm.uiState.value.chartMode)
     }
 
+    @Test
+    fun eyeChartSettingForcesScrollingAndRequestsShaftHistoryOnExternal() = runTest {
+        val externalUrl = externalServer.url("").toString().trimEnd('/')
+        val repo = InMemoryEndpointSettingsRepository(
+            EndpointConfig(
+                internalHostsText = "",
+                externalUrl = externalUrl,
+                unit = TemperatureUnit.F,
+                chartMode = ChartMode.PREDICTION,
+            ),
+        )
+        val vm = ThermIqViewModel(
+            settingsRepository = repo,
+            discoveryClient = ServerDiscoveryClient(internalTimeoutMs = 250L, externalTimeoutMs = 400L),
+            apiClient = ThermIqApiClient(requestTimeoutMs = 400L),
+            autoStart = false,
+        )
+
+        externalServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"read_only":true}"""))
+        externalServer.enqueue(MockResponse().setResponseCode(200).setBody(twoProbeTelemetryJson("2026-12-20T21:00:00Z")))
+        externalServer.enqueue(MockResponse().setResponseCode(200).setBody("null"))
+        externalServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"snapshots":[],"bucket_seconds":2,"window_seconds":600}"""))
+        assertNotNull(vm.performDiscovery(null))
+        repeat(4) { externalServer.takeRequest() }
+
+        // Cannot enable plotEyeChart while enableEyeChartModes is off
+        vm.setPlotEyeChart(true)
+        assertFalse(vm.uiState.value.plotEyeChart)
+        assertEquals(ChartMode.PREDICTION, vm.uiState.value.effectiveChartMode)
+
+        // Enabling eye chart modes + checking Plot the eye chart forces Scrolling mode
+        vm.setEnableEyeChartModes(true)
+        assertTrue(vm.uiState.value.enableEyeChartModes)
+        vm.setPlotEyeChart(true)
+        assertTrue(vm.uiState.value.plotEyeChart)
+        assertEquals(ChartMode.SCROLLING, vm.uiState.value.effectiveChartMode)
+
+        // Popover requesting 1h shaft history fetches include_shaft=true on external read-only
+        externalServer.enqueue(MockResponse().setResponseCode(200).setBody("""{"snapshots":[],"bucket_seconds":4,"window_seconds":3600}"""))
+        vm.requestShaftHistoryWindow(3600)
+        val shaftHist = awaitRequest(externalServer)
+        assertEquals("/api/v1/telemetry/history?window_seconds=3600&include_shaft=true", shaftHist.path)
+
+        // Disabling eye chart modes clears plotEyeChart and restores underlying Prediction mode
+        vm.setEnableEyeChartModes(false)
+        assertFalse(vm.uiState.value.enableEyeChartModes)
+        assertFalse(vm.uiState.value.plotEyeChart)
+        assertEquals(ChartMode.PREDICTION, vm.uiState.value.effectiveChartMode)
+    }
+
     private fun awaitRequest(server: MockWebServer, timeoutMs: Long = 5_000L): RecordedRequest {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
