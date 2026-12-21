@@ -150,3 +150,4 @@ dl .core { display: block; margin-bottom: 20px; }
 .probe-plot-close { border: 1px solid #455462; border-radius: 8px; font-size: 1.5rem; line-height: 1; color: #e2ecf5; width: 42px; height: 42px; min-width: 42px; min-height: 42px; }
 .probe-plot-close:hover { background: #263442; }
 .probe-plot-chart { height: clamp(260px, 48vh, 420px); }
+.prediction-empty { margin: 10px 0 0; padding: 10px 12px; border: 1px dashed #455462; border-radius: 8px; color: #b1bfcd; font-size: 0.9rem; }

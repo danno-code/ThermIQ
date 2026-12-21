@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildEyeChartSeriesEntries, resolveEyeChartMode } from './probeOverlay.ts'
+import {
+  buildEyeChartSeriesEntries, filterOnHeatProbesWithIndex, isProbeOnHeat, resolveEyeChartMode,
+} from './probeOverlay.ts'
 import type { Snapshot } from './telemetry.ts'
 
 function sampleSnapshot(observedAt: string, includeShaft4: boolean): Snapshot {
@@ -73,4 +75,23 @@ test('buildEyeChartSeriesEntries groups colors per probe, dashes ambient, and om
   assert.notEqual(coreA.color, coreB.color)
   // Missing sample inserted a null break in probe-a:core
   assert.equal(coreA.data.some(([, value]) => value === null), true)
+})
+
+test('filterOnHeatProbesWithIndex excludes idle probes and preserves original palette index', () => {
+  const probes = [
+    { id: 'p1', prediction_started_at: null },
+    { id: 'p2', prediction_started_at: '2026-12-20T20:00:00Z' },
+    { id: 'p3', prediction_started_at: 'not-a-timestamp' },
+    { id: 'p4', prediction_started_at: '2026-12-20T20:05:00Z' },
+  ]
+  assert.equal(isProbeOnHeat(probes[0]), false)
+  assert.equal(isProbeOnHeat(probes[1]), true)
+  assert.equal(isProbeOnHeat(probes[2]), false)
+  assert.deepEqual(
+    filterOnHeatProbesWithIndex(probes),
+    [
+      { probe: probes[1], originalIndex: 1 },
+      { probe: probes[3], originalIndex: 3 },
+    ],
+  )
 })

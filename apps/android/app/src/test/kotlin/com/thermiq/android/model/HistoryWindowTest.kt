@@ -2,6 +2,7 @@ package com.thermiq.android.model
 
 import com.thermiq.android.ui.buildEyeChartLegendGroups
 import com.thermiq.android.ui.buildEyeChartPlotSeries
+import com.thermiq.android.ui.filterOnHeatProbesWithIndex
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -149,6 +150,19 @@ class HistoryWindowTest {
         assertEquals(2, groups.size)
         assertEquals("Core, S1, S2, S3, S4, Amb", groups[0].sensorSummary)
         assertEquals("Core, Amb", groups[1].sensorSummary)
+    }
+
+    @Test
+    fun filterOnHeatProbesWithIndexExcludesIdleAndPreservesOriginalIndex() {
+        val probes = listOf(
+            ProbeInfo(id = "p1", name = "P1", prediction_started_at = null),
+            ProbeInfo(id = "p2", name = "P2", prediction_started_at = "2026-12-20T20:00:00Z"),
+            ProbeInfo(id = "p3", name = "P3", prediction_started_at = "invalid"),
+            ProbeInfo(id = "p4", name = "P4", prediction_started_at = "2026-12-20T20:05:00Z"),
+        )
+        val filtered = filterOnHeatProbesWithIndex(probes)
+        assertEquals(listOf(1, 3), filtered.map { it.originalIndex })
+        assertEquals(listOf("p2", "p4"), filtered.map { it.probe.id })
     }
 
     private fun snap(

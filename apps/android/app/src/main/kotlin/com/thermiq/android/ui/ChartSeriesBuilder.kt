@@ -6,6 +6,7 @@ import com.thermiq.android.model.TelemetrySnapshot
 import com.thermiq.android.model.TemperatureUnit
 import com.thermiq.android.model.TimedPoint
 import com.thermiq.android.model.buildProbeSeriesData
+import com.thermiq.android.model.hasStartedOnHeat
 
 data class ProfileDepthCurve(
     val key: String,
@@ -91,6 +92,20 @@ data class EyeChartProbeLegendGroup(
     val accentColor: Color,
     val sensorSummary: String,
 )
+
+data class IndexedProbe(
+    val originalIndex: Int,
+    val probe: ProbeInfo,
+)
+
+/**
+ * Returns only probes currently marked "On heat" while preserving each probe's original
+ * index in `probes` so chart line/dot colors stay consistent.
+ */
+fun filterOnHeatProbesWithIndex(probes: List<ProbeInfo>): List<IndexedProbe> =
+    probes.mapIndexedNotNull { originalIndex, probe ->
+        if (hasStartedOnHeat(probe)) IndexedProbe(originalIndex, probe) else null
+    }
 
 /**
  * Builds multi-sensor eye-chart series across every probe (`Food core` bold solid,

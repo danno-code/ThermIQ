@@ -54,6 +54,23 @@ export function resolveEyeChartMode<T extends string>(
   return plotEyeChart ? 'scroll' : requestedMode
 }
 
+export function isProbeOnHeat(probe: { prediction_started_at?: string | null }): boolean {
+  if (!probe.prediction_started_at) return false
+  return Number.isFinite(Date.parse(probe.prediction_started_at))
+}
+
+export function filterOnHeatProbesWithIndex<T extends { prediction_started_at?: string | null }>(
+  probes: readonly T[],
+): { probe: T; originalIndex: number }[] {
+  const result: { probe: T; originalIndex: number }[] = []
+  probes.forEach((probe, originalIndex) => {
+    if (isProbeOnHeat(probe)) {
+      result.push({ probe, originalIndex })
+    }
+  })
+  return result
+}
+
 export function buildEyeChartSeriesEntries(
   visibleHistory: Snapshot[],
   probes: ProbeInfo[],

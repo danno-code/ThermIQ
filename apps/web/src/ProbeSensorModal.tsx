@@ -15,7 +15,7 @@ import {
   computePredictionHistorySeconds, computePredictionWindow, formatPredictionSummary, predictProbe,
   type PredictionWindow, type ProbePrediction,
 } from './prediction.ts'
-import { PROFILE_DEPTH_SERIES } from './probeOverlay.ts'
+import { PROFILE_DEPTH_SERIES, isProbeOnHeat } from './probeOverlay.ts'
 import type { ProbeInfo, Snapshot, Unit } from './telemetry.ts'
 
 use([AriaComponent, GridComponent, LegendComponent, MarkLineComponent, LineChart, TooltipComponent, CanvasRenderer])
@@ -240,12 +240,22 @@ export default function ProbeSensorModal({
     const legendNames = PROFILE_DEPTH_SERIES.map((d) => d.label)
 
     if (mode === 'prediction') {
+      if (!isProbeOnHeat(probe)) {
+        instance.setOption({
+          animation: false,
+          aria: { enabled: true },
+          legend: { top: 6, data: [] },
+          series: [],
+        }, { notMerge: true })
+        return
+      }
       const predWindow = predictionFit?.window ?? {
         startMs: nowMs - 10 * 60_000,
         endMs: nowMs + 15 * 60_000,
         fitTimeMs: nowMs,
       }
       const pred = predictionFit?.prediction
+  const probeOnHeat = isProbeOnHeat(probe)
       const startTs = probe.prediction_started_at ? Date.parse(probe.prediction_started_at) : Number.NaN
       const series: LineSeriesOption[] = []
 
@@ -447,6 +457,7 @@ export default function ProbeSensorModal({
   ])
 
   const pred = predictionFit?.prediction
+  const probeOnHeat = isProbeOnHeat(probe)
 
   return (
     <div
@@ -500,7 +511,13 @@ export default function ProbeSensorModal({
           </label>
         </div>
 
-        {mode === 'prediction' && pred && (
+        {mode === 'prediction' && !probeOnHeat && (
+          <p className="prediction-empty" role="status">
+            {probe.name} is not marked On heat. Mark it On heat on the dashboard to view predictions, or switch to Scrolling mode.
+          </p>
+        )}
+
+        {mode === 'prediction' && probeOnHeat && pred && (
           <ul className="prediction-summary" aria-label="Probe prediction summary">
             <li>
               <span className="prediction-dot" style={{ background: '#ffbf85' }} aria-hidden="true" />

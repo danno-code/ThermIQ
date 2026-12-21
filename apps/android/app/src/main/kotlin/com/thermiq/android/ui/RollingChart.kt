@@ -64,6 +64,7 @@ import com.thermiq.android.model.formatHistorySpan
 import com.thermiq.android.model.formatRelativeAxisTick
 import com.thermiq.android.model.formatRelativeOffset
 import com.thermiq.android.model.formatShortClockMs
+import com.thermiq.android.model.hasStartedOnHeat
 import com.thermiq.android.model.mergeHistoryWindow
 import com.thermiq.android.model.parseUtcInstant
 import com.thermiq.android.model.toRelativeSeriesData
@@ -204,8 +205,16 @@ fun RollingTemperatureChart(
 
     val plotSeries = mutableListOf<PlotSeries>()
     val targetLines = mutableListOf<TargetMarkerLine>()
-    val heatStartMarkers = if (isPrediction) {
-        probes.mapNotNull { p ->
+    val onHeatIndexed = if (isPrediction) filterOnHeatProbesWithIndex(probes) else emptyList()
+    val hasDisplayedOnHeat = if (!isPrediction) {
+        true
+    } else if (isShaftProfile) {
+        hasStartedOnHeat(activeProfileProbe)
+    } else {
+        onHeatIndexed.isNotEmpty()
+    }
+    val heatStartMarkers = if (isPrediction && hasDisplayedOnHeat) {
+        onHeatIndexed.mapNotNull { (_, p) ->
             p.prediction_started_at?.let { parseUtcInstant(it)?.toEpochMilli() }
         }.filter { it in predStartMs..nowMs }.distinct()
     } else {
@@ -214,83 +223,85 @@ fun RollingTemperatureChart(
 
     if (isPrediction) {
         if (isShaftProfile) {
-            val pred = predictionsByProbe[activeProfileProbe.id]
-            PROFILE_DEPTH_CURVES.forEach { depth ->
-                val actual = buildProbeSeriesData(
-                    snapshots = visibleHistory,
-                    probeId = activeProfileProbe.id,
-                    sensorType = depth.sensorType,
-                    unit = unit,
-                    recentCutoffMs = merged.recentCutoffMs,
-                    stride = merged.stride,
-                    bucketSeconds = serverBucketSeconds,
-                    sensorIndex = depth.sensorIndex,
-                ).filter { it.timestampMs >= predStartMs }
-                plotSeries.add(
-                    PlotSeries(
-                        id = "${activeProfileProbe.id}:${depth.key}",
-                        label = depth.label,
-                        color = depth.color,
-                        strokeDp = depth.strokeDp,
-                        dashed = false,
-                        points = actual,
-                    ),
-                )
-            }
-
-            if (activeProfileProbe.target_temp_c != null &&
-                activeProfileProbe.target_temp_c.isFinite() &&
-                pred != null &&
-                pred.state != ProbePredictionStatus.DISABLED &&
-                pred.state != ProbePredictionStatus.NOT_STARTED &&
-                pred.state != ProbePredictionStatus.REMOVED
-            ) {
-                val targetDisplay = round1(celsiusToDisplayValue(activeProfileProbe.target_temp_c, unit))
-                targetLines.add(
-                    TargetMarkerLine(
-                        valueDisplay = targetDisplay,
-                        color = Color(0xFFFFBF85),
-                        label = String.format(Locale.US, "%.1f%s", targetDisplay, unit.symbol),
-                    ),
-                )
-            }
-
-            if (pred != null &&
-                (pred.state == ProbePredictionStatus.ESTIMATED || pred.state == ProbePredictionStatus.BEYOND_HORIZON) &&
-                pred.points.size >= 2
-            ) {
-                plotSeries.add(
-                    PlotSeries(
-                        id = "${activeProfileProbe.id}:core:forecast",
-                        label = "Food core (projected)",
-                        color = Color(0xFFFFBF85),
-                        strokeDp = 2.2f,
-                        dashed = true,
-                        points = pred.points.map { (ts, c) -> TimedPoint(ts, round1(celsiusToDisplayValue(c, unit))) },
-                        showInLegend = false,
-                    ),
-                )
-            }
-            if (pred != null && pred.ambient.state != AmbientState.UNAVAILABLE) {
-                val ambPts = buildAmbientProjectionPoints(pred.ambient, predFitMs, predEndMs, unit)
-                if (ambPts.size >= 2) {
+            if (hasStartedOnHeat(activeProfileProbe)) {
+                val pred = predictionsByProbe[activeProfileProbe.id]
+                PROFILE_DEPTH_CURVES.forEach { depth ->
+                    val actual = buildProbeSeriesData(
+                        snapshots = visibleHistory,
+                        probeId = activeProfileProbe.id,
+                        sensorType = depth.sensorType,
+                        unit = unit,
+                        recentCutoffMs = merged.recentCutoffMs,
+                        stride = merged.stride,
+                        bucketSeconds = serverBucketSeconds,
+                        sensorIndex = depth.sensorIndex,
+                    ).filter { it.timestampMs >= predStartMs }
                     plotSeries.add(
                         PlotSeries(
-                            id = "${activeProfileProbe.id}:amb:forecast",
-                            label = "Ambient (projected)",
-                            color = Color(0xFF9FB0C0),
-                            strokeDp = 1.6f,
+                            id = "${activeProfileProbe.id}:${depth.key}",
+                            label = depth.label,
+                            color = depth.color,
+                            strokeDp = depth.strokeDp,
+                            dashed = false,
+                            points = actual,
+                        ),
+                    )
+                }
+
+                if (activeProfileProbe.target_temp_c != null &&
+                    activeProfileProbe.target_temp_c.isFinite() &&
+                    pred != null &&
+                    pred.state != ProbePredictionStatus.DISABLED &&
+                    pred.state != ProbePredictionStatus.NOT_STARTED &&
+                    pred.state != ProbePredictionStatus.REMOVED
+                ) {
+                    val targetDisplay = round1(celsiusToDisplayValue(activeProfileProbe.target_temp_c, unit))
+                    targetLines.add(
+                        TargetMarkerLine(
+                            valueDisplay = targetDisplay,
+                            color = Color(0xFFFFBF85),
+                            label = String.format(Locale.US, "%.1f%s", targetDisplay, unit.symbol),
+                        ),
+                    )
+                }
+
+                if (pred != null &&
+                    (pred.state == ProbePredictionStatus.ESTIMATED || pred.state == ProbePredictionStatus.BEYOND_HORIZON) &&
+                    pred.points.size >= 2
+                ) {
+                    plotSeries.add(
+                        PlotSeries(
+                            id = "${activeProfileProbe.id}:core:forecast",
+                            label = "Food core (projected)",
+                            color = Color(0xFFFFBF85),
+                            strokeDp = 2.2f,
                             dashed = true,
-                            points = ambPts,
+                            points = pred.points.map { (ts, c) -> TimedPoint(ts, round1(celsiusToDisplayValue(c, unit))) },
                             showInLegend = false,
                         ),
                     )
                 }
+                if (pred != null && pred.ambient.state != AmbientState.UNAVAILABLE) {
+                    val ambPts = buildAmbientProjectionPoints(pred.ambient, predFitMs, predEndMs, unit)
+                    if (ambPts.size >= 2) {
+                        plotSeries.add(
+                            PlotSeries(
+                                id = "${activeProfileProbe.id}:amb:forecast",
+                                label = "Ambient (projected)",
+                                color = Color(0xFF9FB0C0),
+                                strokeDp = 1.6f,
+                                dashed = true,
+                                points = ambPts,
+                                showInLegend = false,
+                            ),
+                        )
+                    }
+                }
             }
         } else {
             val baseType = if (effectiveChannel is ChartChannel.Ambient) "ambient" else "food_core"
-            probes.forEachIndexed { idx, probe ->
-                val color = ThermIqColors.ProbePalette[idx % ThermIqColors.ProbePalette.size]
+            onHeatIndexed.forEach { (originalIdx, probe) ->
+                val color = ThermIqColors.ProbePalette[originalIdx % ThermIqColors.ProbePalette.size]
                 val pred = predictionsByProbe[probe.id]
                 val actual = buildProbeSeriesData(
                     snapshots = visibleHistory,
@@ -578,46 +589,53 @@ fun RollingTemperatureChart(
 
         // Prediction summary rows (matches web dashboard)
         if (isPrediction && predictionFit != null) {
-            HorizontalDivider(color = ThermIqColors.BorderSubtle)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                predictionFit.predictions.forEachIndexed { idx, entry ->
-                    val dotColor = ThermIqColors.ProbePalette[idx % ThermIqColors.ProbePalette.size]
-                    val foodBadge = if (entry.foodType != "general") " (${entry.foodLabel})" else ""
-                    val lineText = if (effectiveChannel is ChartChannel.Ambient) {
-                        val steadyText = entry.ambient.steadyStateC?.let {
-                            "${round1(celsiusToDisplayValue(it, unit))}${unit.symbol} (${entry.ambient.state.label})"
-                        } ?: "Unavailable"
-                        val cookerTag = entry.targetAmbientC?.let {
-                            " · cooker ${round1(celsiusToDisplayValue(it, unit))}${unit.symbol}"
-                        }.orEmpty()
-                        "${entry.probeName}$foodBadge: steady ambient $steadyText$cookerTag"
-                    } else {
-                        val targetText = entry.targetTempC?.let {
-                            " → ${round1(celsiusToDisplayValue(it, unit))}${unit.symbol}"
-                        }.orEmpty()
-                        val modelTag = if (entry.state == ProbePredictionStatus.ESTIMATED &&
-                            entry.model == ProbePredictionModel.TWO_NODE
-                        ) {
-                            " · ${entry.submergedShaftCount} shaft"
+            val displayedPredictions = predictionFit.predictions.filter { entry ->
+                entry.startedAtMs != null &&
+                    (!isShaftProfile || entry.probeId == activeProfileProbe.id)
+            }
+            if (displayedPredictions.isNotEmpty()) {
+                HorizontalDivider(color = ThermIqColors.BorderSubtle)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    displayedPredictions.forEach { entry ->
+                        val originalIdx = probes.indexOfFirst { p -> p.id == entry.probeId }.coerceAtLeast(0)
+                        val dotColor = ThermIqColors.ProbePalette[originalIdx % ThermIqColors.ProbePalette.size]
+                        val foodBadge = if (entry.foodType != "general") " (${entry.foodLabel})" else ""
+                        val lineText = if (effectiveChannel is ChartChannel.Ambient) {
+                            val steadyText = entry.ambient.steadyStateC?.let {
+                                "${round1(celsiusToDisplayValue(it, unit))}${unit.symbol} (${entry.ambient.state.label})"
+                            } ?: "Unavailable"
+                            val cookerTag = entry.targetAmbientC?.let {
+                                " · cooker ${round1(celsiusToDisplayValue(it, unit))}${unit.symbol}"
+                            }.orEmpty()
+                            "${entry.probeName}$foodBadge: steady ambient $steadyText$cookerTag"
                         } else {
-                            ""
+                            val targetText = entry.targetTempC?.let {
+                                " → ${round1(celsiusToDisplayValue(it, unit))}${unit.symbol}"
+                            }.orEmpty()
+                            val modelTag = if (entry.state == ProbePredictionStatus.ESTIMATED &&
+                                entry.model == ProbePredictionModel.TWO_NODE
+                            ) {
+                                " · ${entry.submergedShaftCount} shaft"
+                            } else {
+                                ""
+                            }
+                            "${entry.probeName}$foodBadge$targetText: ${formatPredictionSummary(entry, unit)}$modelTag"
                         }
-                        "${entry.probeName}$foodBadge$targetText: ${formatPredictionSummary(entry, unit)}$modelTag"
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .background(dotColor, CircleShape),
-                        )
-                        Text(
-                            text = lineText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ThermIqColors.TextPrimary,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .background(dotColor, CircleShape),
+                            )
+                            Text(
+                                text = lineText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ThermIqColors.TextPrimary,
+                            )
+                        }
                     }
                 }
             }
@@ -682,8 +700,15 @@ fun RollingTemperatureChart(
                     .height(160.dp),
                 contentAlignment = Alignment.Center,
             ) {
+                val emptyMessage = when {
+                    isPrediction && isShaftProfile && !hasDisplayedOnHeat ->
+                        "${activeProfileProbe.name} is not marked On heat."
+                    isPrediction && !hasDisplayedOnHeat ->
+                        "No probes are marked On heat. Tap \"On heat\" on a probe card (or \"All on heat now\") to display predictions."
+                    else -> "No valid readings in current window."
+                }
                 Text(
-                    text = "No valid readings in current window.",
+                    text = emptyMessage,
                     style = MaterialTheme.typography.bodyMedium,
                     color = ThermIqColors.TextSecondary,
                 )
