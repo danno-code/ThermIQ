@@ -182,8 +182,14 @@ fun ProbeSensorPopoverDialog(
     val targetLines = mutableListOf<TargetMarkerLine>()
     val onHeat = hasStartedOnHeat(probe)
     val startTs = probe.prediction_started_at?.let { parseUtcInstant(it)?.toEpochMilli() }
+    val restTs = if (onHeat) probe.resting_started_at?.let { parseUtcInstant(it)?.toEpochMilli() } else null
     val heatStartMarkers = if (isPrediction && onHeat && startTs != null && startTs in predStartMs..nowMs) {
         listOf(startTs)
+    } else {
+        emptyList()
+    }
+    val restingMarkers = if (isPrediction && onHeat && restTs != null && restTs in predStartMs..nowMs) {
+        listOf(restTs)
     } else {
         emptyList()
     }
@@ -561,6 +567,16 @@ fun ProbeSensorPopoverDialog(
                                     val x = ((markerTs - xMin) / xSpan).toFloat().coerceIn(0f, 1f) * size.width
                                     drawLine(
                                         color = Color(0xFFFFBE76).copy(alpha = 0.85f),
+                                        start = Offset(x, 0f),
+                                        end = Offset(x, size.height),
+                                        strokeWidth = 1.3.dp.toPx(),
+                                        pathEffect = dotEffect,
+                                    )
+                                }
+                                restingMarkers.forEach { markerTs ->
+                                    val x = ((markerTs - xMin) / xSpan).toFloat().coerceIn(0f, 1f) * size.width
+                                    drawLine(
+                                        color = Color(0xFF8EB9FF).copy(alpha = 0.85f),
                                         start = Offset(x, 0f),
                                         end = Offset(x, size.height),
                                         strokeWidth = 1.3.dp.toPx(),

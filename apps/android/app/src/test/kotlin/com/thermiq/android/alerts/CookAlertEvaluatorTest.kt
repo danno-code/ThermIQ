@@ -174,5 +174,31 @@ class CookAlertEvaluatorTest {
         )
         assertTrue(duplicate.isEmpty())
         assertNull(acceptSseAlert(alertPayload, tracker, t0 + 2_000L))
+
+        // Carryover target crossing while resting fires TARGET_REACHED once.
+        val restCarryover = evaluateCookAlerts(
+            predictions = listOf(
+                pred(
+                    probeId = "p9",
+                    name = "Probe 9",
+                    state = ProbePredictionStatus.RESTING,
+                    coreC = 77.0,
+                    targetC = 76.67,
+                    startedAtMs = t0 - 15L * 60_000L,
+                ).copy(targetReached = true, restingStartedAtMs = t0 - 60_000L),
+            ),
+            tracker = tracker,
+            nowMs = t0 + 3_000L,
+            unit = TemperatureUnit.F,
+        )
+        assertEquals(1, restCarryover.size)
+        assertEquals(CookAlertKind.TARGET_REACHED, restCarryover[0].kind)
+
+        // SSE status with phase="resting" parses cleanly.
+        val restingJson = """{"observed_at":"2026-12-20T02:25:00Z","active_cook":true,"active_probes":[{"probe_id":"p1","name":"Probe 1","core_temp_c":74.0,"target_temp_c":76.67,"started_at":"2026-12-20T02:00:00Z","phase":"resting","resting_started_at":"2026-12-20T02:24:00Z","reached":false,"stale":false}]}"""
+        val parsedResting = parseSseStatusJson(restingJson)
+        assertNotNull(parsedResting)
+        assertEquals("resting", parsedResting!!.active_probes[0].phase)
+        assertEquals("2026-12-20T02:24:00Z", parsedResting.active_probes[0].resting_started_at)
     }
 }

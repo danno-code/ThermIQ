@@ -16,6 +16,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.concurrency import run_in_threadpool
 
 from alerts import alerts_router
+from cook_lifecycle import CookLifecycleMonitor
 from cook_reports import cook_reports_router
 from debug_log import RawTelemetryLogger, default_raw_log_path, parse_debug_flags
 from direct_ble import DirectBluetoothProvider
@@ -70,15 +71,27 @@ def create_app(
             snapshot = await run_in_threadpool(store.latest_snapshot)
         return await run_in_threadpool(probes.apply, snapshot)
 
+    def load_recent_snapshots(window_seconds: int) -> list[TelemetrySnapshot]:
+        if store is None:
+            return []
+        history = store.history(window_seconds, include_shaft=False)
+        return [probes.apply(item) for item in history.snapshots]
+
+    lifecycle = CookLifecycleMonitor(probes, sessions=sessions, history_loader=load_recent_snapshots)
+
     async def capture():
         while True:
             try:
                 session = await run_in_threadpool(sessions.active_capture, mode)
-                if session is not None:
+                has_probe_cooks = await run_in_threadpool(probes.has_active_cooks)
+                if session is not None or has_probe_cooks:
                     snapshot = await latest_snapshot()
-                    if snapshot.observed_at <= datetime.now(UTC):
+                    now_utc = datetime.now(UTC)
+                    if session is not None and snapshot.observed_at <= now_utc:
                         readings = [reading for reading in snapshot.readings if reading.measured_at >= session.started_at]
                         await run_in_threadpool(sessions.record, session, snapshot.model_copy(update={"readings": readings}))
+                    if has_probe_cooks:
+                        await run_in_threadpool(lifecycle.step, snapshot, now_utc, session)
             except ProviderUnavailable:
                 pass
             except sqlite3.Error:

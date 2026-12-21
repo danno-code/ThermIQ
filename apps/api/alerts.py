@@ -142,6 +142,9 @@ def evaluate_cook_alert_frame(
 
         seen_probe_ids.add(probe.id)
         started_iso = _iso_utc(probe.prediction_started_at)
+        is_resting = probe.resting_started_at is not None
+        phase = "resting" if is_resting else "on_heat"
+        resting_iso = _iso_utc(probe.resting_started_at) if probe.resting_started_at is not None else None
         target_c = (
             float(probe.target_temp_c)
             if probe.target_temp_c is not None and math.isfinite(probe.target_temp_c)
@@ -160,12 +163,17 @@ def evaluate_cook_alert_frame(
             "core_temp_c": round(core_c, 2) if core_c is not None else None,
             "target_temp_c": round(target_c, 2) if target_c is not None else None,
             "started_at": started_iso,
+            "phase": phase,
+            "resting_started_at": resting_iso,
             "reached": reached,
             "stale": is_stale,
         })
 
-        # 1. Offline / stale check on an active On-heat probe
+        # 1. Offline / stale check on an active On-heat probe (suppressed while resting)
         if is_stale or core_c is None:
+            if is_resting:
+                tracker.unavailable_since.pop(probe.id, None)
+                continue
             since = tracker.unavailable_since.setdefault(probe.id, now_utc)
             offline_key = f"probe_offline:{probe.id}:{_iso_utc(since)}"
             if (now_utc - since).total_seconds() >= OFFLINE_ALERT_DELAY_SEC and offline_key not in tracker.fired_keys:
@@ -228,8 +236,8 @@ def evaluate_cook_alert_frame(
                 })
             continue
 
-        # 3. ~2-minute heads-up estimate
-        if heads_up_key not in tracker.fired_keys and reached_key not in tracker.fired_keys:
+        # 3. ~2-minute heads-up estimate (suppressed while already resting off heat)
+        if not is_resting and heads_up_key not in tracker.fired_keys and reached_key not in tracker.fired_keys:
             remaining_sec = _estimate_remaining_sec(history, core_c, target_c)
             if remaining_sec is not None and 0 < remaining_sec <= HEADS_UP_LEAD_SEC:
                 tracker.fired_keys.add(heads_up_key)
@@ -271,6 +279,8 @@ def _status_signature(status_payload: dict[str, Any]) -> tuple[Any, ...]:
             item["name"],
             item["target_temp_c"],
             item["started_at"],
+            item.get("phase"),
+            item.get("resting_started_at"),
             item["reached"],
             item["stale"],
         )

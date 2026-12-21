@@ -87,6 +87,7 @@ dl .core { display: block; margin-bottom: 20px; }
 .probe-target-readonly { color: #f2f5f8; font-variant-numeric: tabular-nums; }
 .probe-heat-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .probe-heat-status { font-size: 0.85rem; color: #b1bfcd; }
+.probe-resting-status { color: #ffbe76; font-weight: 600; }
 .probe-heat-actions { display: inline-flex; gap: 6px; }
 .compact-btn { min-width: 0; min-height: 32px; padding: 4px 10px; border: 1px solid #455462; border-radius: 6px; font-size: 0.82rem; color: #d1dbe4; }
 .compact-btn:hover:not(:disabled) { background: #263442; }

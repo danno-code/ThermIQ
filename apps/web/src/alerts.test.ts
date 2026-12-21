@@ -18,6 +18,8 @@ function makePred(overrides: Partial<ProbePrediction> = {}): ProbePrediction {
     targetAmbientC: 135,
     knownThicknessMm: null,
     startedAtMs: now - 25 * 60_000,
+    restingStartedAtMs: null,
+    targetReached: false,
     detectedHeatStartMs: null,
     currentCoreC: 60.0,
     etaMs: now + 5 * 60_000,
@@ -117,4 +119,14 @@ test('evaluateCookAlerts deduplicates heads_up and target_reached, seeds already
   )
   assert.equal(secondOffline.length, 1)
   assert.equal(secondOffline[0].kind, 'probe_offline')
+
+  // Carryover crossing target during 'resting' fires target_reached once.
+  const carryover = evaluateCookAlerts(
+    [makePred({ probeId: 'p4', probeName: 'Chicken', state: 'resting', targetReached: true, currentCoreC: 77.0, targetTempC: 76.67 })],
+    tracker,
+    t0 + 500_000,
+    'F',
+  )
+  assert.equal(carryover.length, 1)
+  assert.equal(carryover[0].kind, 'target_reached')
 })

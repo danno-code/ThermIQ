@@ -29,6 +29,7 @@ data class ProbeInfo(
     val target_ambient_c: Double? = null,
     val known_thickness_mm: Double? = null,
     val prediction_started_at: String? = null,
+    val resting_started_at: String? = null,
 )
 
 @Serializable
@@ -113,6 +114,8 @@ data class ProbePredictionPatch(
     val targetAmbientC: Double? = null,
     val startNow: Boolean = false,
     val clearStartedAt: Boolean = false,
+    val restNow: Boolean = false,
+    val clearRestingStartedAt: Boolean = false,
 ) {
     fun toJsonString(): String = buildJsonObject {
         if (setFoodType) {
@@ -129,6 +132,11 @@ data class ProbePredictionPatch(
         } else if (clearStartedAt) {
             put("started_at", JsonNull)
         }
+        if (restNow) {
+            put("rest_now", JsonPrimitive(true))
+        } else if (clearRestingStartedAt) {
+            put("resting_started_at", JsonNull)
+        }
     }.toString()
 }
 
@@ -140,6 +148,7 @@ data class ProbePredictionStateDto(
     val target_ambient_c: Double? = null,
     val known_thickness_mm: Double? = null,
     val started_at: String? = null,
+    val resting_started_at: String? = null,
 )
 
 @Serializable
@@ -231,6 +240,12 @@ fun formatCookerTemperature(
 
 fun hasStartedOnHeat(probe: ProbeInfo): Boolean {
     val raw = probe.prediction_started_at ?: return false
+    return parseUtcInstant(raw) != null
+}
+
+fun isProbeResting(probe: ProbeInfo): Boolean {
+    if (!hasStartedOnHeat(probe)) return false
+    val raw = probe.resting_started_at ?: return false
     return parseUtcInstant(raw) != null
 }
 

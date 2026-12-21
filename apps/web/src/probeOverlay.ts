@@ -72,6 +72,14 @@ export function isProbeOnHeat(probe: { prediction_started_at?: string | null }):
   return Number.isFinite(Date.parse(probe.prediction_started_at))
 }
 
+export function isProbeResting(probe: {
+  prediction_started_at?: string | null
+  resting_started_at?: string | null
+}): boolean {
+  if (!isProbeOnHeat(probe) || !probe.resting_started_at) return false
+  return Number.isFinite(Date.parse(probe.resting_started_at))
+}
+
 export function filterOnHeatProbesWithIndex<T extends { prediction_started_at?: string | null }>(
   probes: readonly T[],
 ): { probe: T; originalIndex: number }[] {

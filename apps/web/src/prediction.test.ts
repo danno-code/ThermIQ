@@ -345,7 +345,7 @@ test('computePredictionWindow spans furthest active ETA and formats durations cl
     probeId: 'p1', probeName: 'P1', foodType: 'general' as const, foodLabel: 'General (Auto)',
     state: 'estimated' as const, model: 'two_node' as const,
     targetTempC: 74, targetAmbientC: null, knownThicknessMm: null,
-    startedAtMs: startMs, detectedHeatStartMs: null, currentCoreC: 60,
+    startedAtMs: startMs, restingStartedAtMs: null, targetReached: false, detectedHeatStartMs: null, currentCoreC: 60,
     etaMs: fitMs + 20 * 60_000, remainingMs: 20 * 60_000, elapsedMs: 20 * 60_000,
     steadyAmbientC: 120, effectiveShellCeilingC: 105, submergedShaftCount: 2,
     shaftSensors: [], thicknessEstimate: null, placementWarning: null, exposureWarning: null, points: [], ambient: dummyAmbient,
@@ -1269,4 +1269,49 @@ test('calibrated chicken_breast profile accurately tracks cold-core ambient-ramp
     Math.abs(predRemainingMin - trueRemainingMin) <= 3.5,
     `predicted remaining (${predRemainingMin.toFixed(1)}m) should be within 3.5m of true (${trueRemainingMin.toFixed(1)}m)`,
   )
+})
+
+test('below-target pull to rest and server resting_started_at report Off heat · Resting', () => {
+  const startMs = Date.UTC(2026, 11, 20, 18, 0, 0)
+  const restMs = startMs + 16 * 60_000
+  const snaps: Snapshot[] = []
+  for (let min = 0; min <= 18; min++) {
+    const tMs = startMs + min * 60_000
+    const core = min <= 15 ? 12 + min * 3.8 : 69 + (min - 15) * 0.5
+    const amb = min <= 15 ? 170 : 170 - (min - 15) * 25
+    snaps.push({
+      source: 'ble',
+      device_id: 'ble-relay',
+      observed_at: new Date(tMs).toISOString(),
+      probes: [{ id: 'p1', name: 'Probe 1' }],
+      readings: [
+        makeReading('p1', 'food_core', null, core, tMs),
+        makeReading('p1', 'ambient', null, amb, tMs),
+      ],
+    })
+  }
+  const fitMs = startMs + 18 * 60_000
+  const autoRest = predictProbe(
+    snaps,
+    { id: 'p1', name: 'Probe 1', target_temp_c: 76.67, prediction_started_at: new Date(startMs).toISOString() },
+    fitMs,
+  )
+  assert.equal(autoRest.state, 'resting')
+  assert.equal(autoRest.targetReached, false)
+  assert.equal(formatPredictionSummary(autoRest, 'F'), 'Off heat · Resting')
+
+  const serverRest = predictProbe(
+    snaps.slice(0, 10),
+    {
+      id: 'p1',
+      name: 'Probe 1',
+      target_temp_c: null,
+      prediction_started_at: new Date(startMs).toISOString(),
+      resting_started_at: new Date(restMs).toISOString(),
+    },
+    startMs + 10 * 60_000,
+  )
+  assert.equal(serverRest.state, 'resting')
+  assert.equal(serverRest.restingStartedAtMs, restMs)
+  assert.equal(formatPredictionSummary(serverRest, 'F'), 'Off heat · Resting')
 })

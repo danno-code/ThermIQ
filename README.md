@@ -244,3 +244,13 @@ settings sheet (including a shortcut to add the Android emulator host
   their absolute timeline axis). **Active cook only** hides idle probes when at
   least one probe is On heat, and **Eye chart** mode excludes ambient lines from
   the Y axis while displaying numeric ambient readouts above the chart.
+- **Automatic resting & end-of-cook lifecycle (API, Web & Android):** The
+  server automatically switches a probe from **On heat** to **Resting**
+  (`resting_started_at`) when ambient drops sharply after active cooking
+  (ignoring brief rebounding door checks, and automatically resuming **On heat**
+  if returned to a hot cooker). When a probe is removed from hot food or cools
+  to room temperature after cooking (or remains at uniform room air past 30 min),
+  the server clears `started_at` and `resting_started_at` automatically and
+  finishes an active cook session once no probes remain active. Manual **Rest**,
+  **Resume heat**, and **End cook** controls are available on both Web and
+  Android.

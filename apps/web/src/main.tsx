@@ -119,6 +119,7 @@ function App() {
       target_ambient_c?: number | null
       known_thickness_mm?: number | null
       started_at: string | null
+      resting_started_at?: string | null
     }[],
   ) {
     const byId = new Map(updates.map((item) => [item.probe_id, item]))
@@ -132,6 +133,7 @@ function App() {
           target_ambient_c: updated.target_ambient_c ?? null,
           known_thickness_mm: updated.known_thickness_mm ?? null,
           prediction_started_at: updated.started_at,
+          resting_started_at: updated.resting_started_at ?? null,
         }
         : probe
     })

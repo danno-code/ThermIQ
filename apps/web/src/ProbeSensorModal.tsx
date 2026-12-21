@@ -168,7 +168,7 @@ export default function ProbeSensorModal({
   )
 
   const predictionConfigKey = useMemo(() => (
-    `${feedKey}|${probe.id}:${probe.name}:${probe.food_type ?? ''}:${probe.target_temp_c ?? ''}:${probe.target_ambient_c ?? ''}:${probe.known_thickness_mm ?? ''}:${probe.prediction_started_at ?? ''}`
+    `${feedKey}|${probe.id}:${probe.name}:${probe.food_type ?? ''}:${probe.target_temp_c ?? ''}:${probe.target_ambient_c ?? ''}:${probe.known_thickness_mm ?? ''}:${probe.prediction_started_at ?? ''}:${probe.resting_started_at ?? ''}`
   ), [feedKey, probe])
 
   useEffect(() => {
@@ -255,8 +255,8 @@ export default function ProbeSensorModal({
         fitTimeMs: nowMs,
       }
       const pred = predictionFit?.prediction
-  const probeOnHeat = isProbeOnHeat(probe)
       const startTs = probe.prediction_started_at ? Date.parse(probe.prediction_started_at) : Number.NaN
+      const restTs = probe.resting_started_at ? Date.parse(probe.resting_started_at) : Number.NaN
       const series: LineSeriesOption[] = []
 
       PROFILE_DEPTH_SERIES.forEach((depth, idx) => {
@@ -288,6 +288,14 @@ export default function ProbeSensorModal({
               name: 'On heat',
               lineStyle: { color: '#ffbe76', type: 'dotted', width: 1 },
               label: { show: true, formatter: 'On heat', color: '#ffbe76', position: 'insideStartTop' },
+            })
+          }
+          if (Number.isFinite(restTs) && restTs >= predWindow.startMs && restTs <= nowMs) {
+            markLineData.push({
+              xAxis: restTs,
+              name: 'Resting',
+              lineStyle: { color: '#8eb9ff', type: 'dotted', width: 1 },
+              label: { show: true, formatter: 'Resting', color: '#8eb9ff', position: 'insideMiddleTop' },
             })
           }
           if (

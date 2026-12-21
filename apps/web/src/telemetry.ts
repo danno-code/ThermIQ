@@ -19,6 +19,7 @@ export type ProbeInfo = {
   target_ambient_c?: number | null
   known_thickness_mm?: number | null
   prediction_started_at?: string | null
+  resting_started_at?: string | null
 }
 
 export type Snapshot = {

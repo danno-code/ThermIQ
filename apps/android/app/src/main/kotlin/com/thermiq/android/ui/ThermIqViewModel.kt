@@ -493,6 +493,28 @@ class ThermIqViewModel(
         }
     }
 
+    fun restProbeNow(probeId: String) {
+        runOwnerAction("Probe switched to resting") { server ->
+            apiClient.updateProbePrediction(
+                server = server,
+                probeId = probeId,
+                patch = ProbePredictionPatch(restNow = true),
+            )
+            refreshSnapshotNow(server)
+        }
+    }
+
+    fun resumeProbeOnHeat(probeId: String) {
+        runOwnerAction("Probe resumed on heat") { server ->
+            apiClient.updateProbePrediction(
+                server = server,
+                probeId = probeId,
+                patch = ProbePredictionPatch(clearRestingStartedAt = true),
+            )
+            refreshSnapshotNow(server)
+        }
+    }
+
     fun startAllProbesOnHeat() {
         val probeIds = _uiState.value.snapshot?.probes?.map { it.id }.orEmpty()
         if (probeIds.isEmpty()) return
@@ -673,7 +695,7 @@ class ThermIqViewModel(
     private fun buildPredictionConfigKey(snapshot: TelemetrySnapshot): String {
         val feedKey = "${snapshot.source}:${snapshot.device_id}"
         val probesPart = snapshot.probes.joinToString(",") { p ->
-            "${p.id}:${p.name}:${p.food_type.orEmpty()}:${p.target_temp_c ?: ""}:${p.target_ambient_c ?: ""}:${p.known_thickness_mm ?: ""}:${p.prediction_started_at.orEmpty()}"
+            "${p.id}:${p.name}:${p.food_type.orEmpty()}:${p.target_temp_c ?: ""}:${p.target_ambient_c ?: ""}:${p.known_thickness_mm ?: ""}:${p.prediction_started_at.orEmpty()}:${p.resting_started_at.orEmpty()}"
         }
         return "$feedKey|$probesPart"
     }

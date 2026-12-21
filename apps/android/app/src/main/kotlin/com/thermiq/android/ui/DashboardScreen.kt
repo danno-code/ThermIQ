@@ -75,6 +75,7 @@ import com.thermiq.android.model.formatLocalTime
 import com.thermiq.android.model.formatTargetTemperature
 import com.thermiq.android.model.formatTemperature
 import com.thermiq.android.model.hasStartedOnHeat
+import com.thermiq.android.model.isProbeResting
 import com.thermiq.android.network.ConnectionTier
 import com.thermiq.android.prediction.ProbePrediction
 import com.thermiq.android.prediction.ProbePredictionStatus
@@ -111,6 +112,8 @@ fun DashboardScreen(
         applyCookerToAll: Boolean,
     ) -> Unit,
     onStartProbeOnHeat: (String) -> Unit,
+    onRestProbe: (String) -> Unit,
+    onResumeProbe: (String) -> Unit,
     onClearProbeOnHeat: (String) -> Unit,
     onRenameProbe: (probeId: String, newName: String) -> Unit,
     onDismissFeedback: () -> Unit,
@@ -330,6 +333,8 @@ fun DashboardScreen(
                                 onToggleCollapsed = { onToggleProbeCollapsed(probe.id) },
                                 onEditTarget = { targetProbe = probe },
                                 onStartOnHeat = { onStartProbeOnHeat(probe.id) },
+                                onRest = { onRestProbe(probe.id) },
+                                onResumeOnHeat = { onResumeProbe(probe.id) },
                                 onClearOnHeat = { onClearProbeOnHeat(probe.id) },
                                 onOpenSensorPlot = { sensorPlotProbeId = probe.id },
                                 onRename = { renameProbe = probe },
@@ -681,6 +686,8 @@ private fun ProbeCard(
     onToggleCollapsed: () -> Unit,
     onEditTarget: () -> Unit,
     onStartOnHeat: () -> Unit,
+    onRest: () -> Unit,
+    onResumeOnHeat: () -> Unit,
     onClearOnHeat: () -> Unit,
     onOpenSensorPlot: () -> Unit,
     onRename: () -> Unit,
@@ -692,8 +699,12 @@ private fun ProbeCard(
         .sortedBy { it.sensor_index ?: Int.MAX_VALUE }
     val battery = batteryStatus(readings.firstOrNull { it.sensor_type == "battery" })
     val onHeat = hasStartedOnHeat(probe)
+    val isResting = isProbeResting(probe) || (onHeat && prediction?.state == ProbePredictionStatus.RESTING)
     val startedTimeLabel = probe.prediction_started_at
         ?.takeIf { onHeat }
+        ?.let(::formatLocalHourMinute)
+    val restingTimeLabel = probe.resting_started_at
+        ?.takeIf { isResting }
         ?.let(::formatLocalHourMinute)
 
     Surface(
@@ -735,7 +746,21 @@ private fun ProbeCard(
                             color = ThermIqColors.TextPrimary,
                             fontWeight = FontWeight.SemiBold,
                         )
-                        if (onHeat) {
+                        if (isResting) {
+                            Box(
+                                modifier = Modifier
+                                    .background(ThermIqColors.AmberBg, RoundedCornerShape(6.dp))
+                                    .border(1.dp, ThermIqColors.AmberBorder, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = "Resting",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ThermIqColors.AmberText,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        } else if (onHeat) {
                             Box(
                                 modifier = Modifier
                                     .background(ThermIqColors.TealContainer, RoundedCornerShape(6.dp))
@@ -924,7 +949,14 @@ private fun ProbeCard(
                                 fontWeight = FontWeight.Medium,
                             )
                         }
-                        if (onHeat && startedTimeLabel != null) {
+                        if (isResting) {
+                            Text(
+                                text = "Off heat · Resting${restingTimeLabel?.let { " · $it" }.orEmpty()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ThermIqColors.AmberText,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        } else if (onHeat && startedTimeLabel != null) {
                             Text(
                                 text = "On heat · $startedTimeLabel",
                                 style = MaterialTheme.typography.labelSmall,
@@ -974,7 +1006,33 @@ private fun ProbeCard(
                                 ) {
                                     Text("On heat")
                                 }
+                            } else if (isResting) {
+                                Button(
+                                    onClick = onResumeOnHeat,
+                                    enabled = !actionBusy,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = ThermIqColors.TealContainer,
+                                        contentColor = ThermIqColors.TealText,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Resume heat")
+                                }
+                                OutlinedButton(
+                                    onClick = onClearOnHeat,
+                                    enabled = !actionBusy,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text("End cook")
+                                }
                             } else {
+                                OutlinedButton(
+                                    onClick = onRest,
+                                    enabled = !actionBusy,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Rest")
+                                }
                                 OutlinedButton(
                                     onClick = onStartOnHeat,
                                     enabled = !actionBusy,
@@ -987,7 +1045,7 @@ private fun ProbeCard(
                                     enabled = !actionBusy,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 ) {
-                                    Text("Off heat")
+                                    Text("End cook")
                                 }
                             }
 

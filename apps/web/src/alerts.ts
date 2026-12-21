@@ -90,9 +90,9 @@ export function evaluateCookAlerts(
     if (pred.targetTempC === null) continue
     const targetDisplay = `${celsiusToDisplay(pred.targetTempC, unit)}°${unit}`
 
-    // 2. Target reached
+    // 2. Target reached (including carryover crossing while resting off heat)
     const reachedKey = `target_reached:${sessionKey}`
-    if (pred.state === 'reached') {
+    if (pred.state === 'reached' || (pred.state === 'resting' && pred.targetReached)) {
       if (isFirstPass) {
         // Seed already-finished cooks when alerts are first armed so old finished probes don't chime immediately.
         tracker.firedKeys.add(reachedKey)

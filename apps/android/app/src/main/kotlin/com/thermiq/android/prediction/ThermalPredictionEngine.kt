@@ -90,6 +90,8 @@ data class ProbePrediction(
     val targetAmbientC: Double?,
     val knownThicknessMm: Double?,
     val startedAtMs: Long?,
+    val restingStartedAtMs: Long? = null,
+    val targetReached: Boolean = false,
     val currentCoreC: Double?,
     val etaMs: Long?,
     val remainingMs: Long?,
@@ -341,15 +343,17 @@ fun detectProbeRemoved(
 fun detectPulledForRest(
     ambientSamples: List<SamplePoint>,
     currentCoreC: Double,
-    targetTempC: Double,
+    @Suppress("UNUSED_PARAMETER") targetTempC: Double?,
     fitTimeMs: Long,
+    totalCoreRiseC: Double = 10.0,
 ): Boolean {
-    if (currentCoreC < targetTempC || ambientSamples.size < 3) return false
+    if (ambientSamples.size < 3) return false
+    if (currentCoreC < 38.0 && totalCoreRiseC < 4.0) return false
     val latestAmb = ambientSamples.last()
     if (fitTimeMs - latestAmb.t > PREDICTION_STALE_LIMIT_MS) return false
 
     val maxAmb = ambientSamples.maxOf { it.v }
-    if (maxAmb < max(currentCoreC, targetTempC) + 25.0) return false
+    if (maxAmb < max(75.0, currentCoreC + 25.0)) return false
 
     val dropFromPeakC = maxAmb - latestAmb.v
     val pulledOut = dropFromPeakC >= 28.0 || latestAmb.v < currentCoreC + 10.0
@@ -1059,6 +1063,11 @@ fun predictProbe(
     val targetAmbientC = probe.target_ambient_c?.takeIf { it.isFinite() }
     val knownThicknessMm = probe.known_thickness_mm?.takeIf { it.isFinite() && it in 5.0..300.0 }
     val startedAtMs = probe.prediction_started_at?.let { parseUtcInstant(it)?.toEpochMilli() }
+    val restingStartedAtMs = if (startedAtMs != null) {
+        probe.resting_started_at?.let { parseUtcInstant(it)?.toEpochMilli() }
+    } else {
+        null
+    }
 
     val ambientMinTs = if (startedAtMs != null) {
         max(startedAtMs - START_TOLERANCE_MS, fitTimeMs - AMBIENT_WINDOW_MS)
@@ -1092,6 +1101,8 @@ fun predictProbe(
         targetAmbientC = targetAmbientC,
         knownThicknessMm = knownThicknessMm,
         startedAtMs = startedAtMs,
+        restingStartedAtMs = restingStartedAtMs,
+        targetReached = false,
         currentCoreC = currentCoreC,
         etaMs = null,
         remainingMs = null,
@@ -1114,22 +1125,46 @@ fun predictProbe(
     if (detectProbeRemoved(allCoreSinceStart, ambientSamples)) {
         return base.copy(state = if (targetTempC == null) ProbePredictionStatus.DISABLED else ProbePredictionStatus.REMOVED)
     }
-    if (targetTempC == null) {
-        return base.copy(state = ProbePredictionStatus.DISABLED)
-    }
+    val initialSliceAll = allCoreSinceStart.take(min(8, allCoreSinceStart.size))
+    val initialMinAllC = initialSliceAll.minOfOrNull { it.v } ?: currentCoreC
+    val totalCoreRiseC = currentCoreC - initialMinAllC
+    val peakCoreC = max(currentCoreC, allCoreSinceStart.maxOfOrNull { it.v } ?: currentCoreC)
+    val targetReached = targetTempC != null && peakCoreC >= targetTempC
+    val baseWithPeak = base.copy(targetReached = targetReached)
 
-    if (currentCoreC >= targetTempC) {
-        val pulledForRest = detectPulledForRest(ambientSamples, currentCoreC, targetTempC, fitTimeMs)
-        return base.copy(
-            state = if (pulledForRest) ProbePredictionStatus.RESTING else ProbePredictionStatus.REACHED,
+    if (restingStartedAtMs != null) {
+        return baseWithPeak.copy(
+            state = ProbePredictionStatus.RESTING,
+            restingStartedAtMs = restingStartedAtMs,
             remainingMs = 0L,
             etaMs = fitTimeMs,
         )
     }
 
-    val peakCoreC = max(currentCoreC, allCoreSinceStart.maxOfOrNull { it.v } ?: currentCoreC)
+    if (detectPulledForRest(ambientSamples, currentCoreC, targetTempC, fitTimeMs, totalCoreRiseC)) {
+        return baseWithPeak.copy(
+            state = ProbePredictionStatus.RESTING,
+            restingStartedAtMs = fitTimeMs,
+            remainingMs = 0L,
+            etaMs = fitTimeMs,
+        )
+    }
+
+    if (targetTempC == null) {
+        return baseWithPeak.copy(state = ProbePredictionStatus.DISABLED)
+    }
+
+    if (currentCoreC >= targetTempC) {
+        return baseWithPeak.copy(
+            state = ProbePredictionStatus.REACHED,
+            targetReached = true,
+            remainingMs = 0L,
+            etaMs = fitTimeMs,
+        )
+    }
+
     if (peakCoreC >= targetTempC) {
-        return base.copy(state = ProbePredictionStatus.RESTING, remainingMs = 0L, etaMs = fitTimeMs)
+        return baseWithPeak.copy(state = ProbePredictionStatus.RESTING, targetReached = true, remainingMs = 0L, etaMs = fitTimeMs)
     }
 
     val fitMinTs = max(startedAtMs - START_TOLERANCE_MS, fitTimeMs - FIT_WINDOW_MS)
@@ -1363,7 +1398,8 @@ fun formatPredictionSummary(
         ProbePredictionStatus.UNAVAILABLE -> "Core reading unavailable"
         ProbePredictionStatus.WARMING_UP -> "Warming up…"
         ProbePredictionStatus.REACHED -> "Target reached"
-        ProbePredictionStatus.RESTING -> "Target reached · Resting"
+        ProbePredictionStatus.RESTING ->
+            if (result.targetReached) "Target reached · Resting" else "Off heat · Resting"
         ProbePredictionStatus.REMOVED -> "Probe removed"
         ProbePredictionStatus.INSUFFICIENT -> {
             val remainingSec = max(0L, ceil((minSpan - (result.elapsedMs ?: 0L)) / 1_000.0).toLong())

@@ -113,6 +113,8 @@ class MainActivity : ComponentActivity() {
                     onFinishCook = vm::finishActiveCook,
                     onUpdateProbeTarget = vm::updateProbeTarget,
                     onStartProbeOnHeat = vm::startProbeOnHeat,
+                    onRestProbe = vm::restProbeNow,
+                    onResumeProbe = vm::resumeProbeOnHeat,
                     onClearProbeOnHeat = vm::clearProbeOnHeat,
                     onRenameProbe = vm::renameProbe,
                     onDismissFeedback = vm::clearActionFeedback,

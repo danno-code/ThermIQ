@@ -71,22 +71,22 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
                 {
                     "id": "aa:bb:cc:dd:ee:01", "name": "Probe 1",
                     "food_type": None, "target_temp_c": None, "target_ambient_c": None,
-                    "known_thickness_mm": None, "prediction_started_at": None,
+                    "known_thickness_mm": None, "prediction_started_at": None, "resting_started_at": None,
                 },
                 {
                     "id": "aa:bb:cc:dd:ee:02", "name": "Probe 2",
                     "food_type": None, "target_temp_c": None, "target_ambient_c": None,
-                    "known_thickness_mm": None, "prediction_started_at": None,
+                    "known_thickness_mm": None, "prediction_started_at": None, "resting_started_at": None,
                 },
                 {
                     "id": "aa:bb:cc:dd:ee:03", "name": "Probe 3",
                     "food_type": None, "target_temp_c": None, "target_ambient_c": None,
-                    "known_thickness_mm": None, "prediction_started_at": None,
+                    "known_thickness_mm": None, "prediction_started_at": None, "resting_started_at": None,
                 },
                 {
                     "id": "00:11:22:33:44:55", "name": "00:11:22:33:44:55",
                     "food_type": None, "target_temp_c": None, "target_ambient_c": None,
-                    "known_thickness_mm": None, "prediction_started_at": None,
+                    "known_thickness_mm": None, "prediction_started_at": None, "resting_started_at": None,
                 },
             ])
             # Stable reading probe_id values remain untouched.
@@ -142,6 +142,7 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
                 "target_ambient_c": 204.44,
                 "known_thickness_mm": 25.4,
                 "started_at": None,
+                "resting_started_at": None,
             })
 
             # Mark probe 2 as placed on heat; food_type, target_temp_c, target_ambient_c, and known_thickness_mm stay intact.
@@ -189,6 +190,22 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
             self.assertEqual(snapshot["probes"][1]["known_thickness_mm"], 25.4)
             self.assertEqual(snapshot["probes"][1]["prediction_started_at"], "2026-12-04T15:00:00Z")
 
+            # Switch probe 2 to resting, then resume heat, then verify clearing started_at clears resting too.
+            rested = await client.put("/api/v1/probes/aa:bb:cc:dd:ee:02/prediction", json={"rest_now": True})
+            self.assertEqual(rested.status_code, 200)
+            self.assertIsNotNone(rested.json()["resting_started_at"])
+            self.assertEqual(rested.json()["started_at"], "2026-12-04T15:00:00Z")
+
+            resumed = await client.put(
+                "/api/v1/probes/aa:bb:cc:dd:ee:02/prediction", json={"resting_started_at": None}
+            )
+            self.assertEqual(resumed.status_code, 200)
+            self.assertIsNone(resumed.json()["resting_started_at"])
+            self.assertEqual(resumed.json()["started_at"], "2026-12-04T15:00:00Z")
+
+            # Re-enter resting and confirm clearing started_at clears both started_at and resting_started_at.
+            await client.put("/api/v1/probes/aa:bb:cc:dd:ee:02/prediction", json={"rest_now": True})
+
             # Reset everything back to defaults (general, N/A, Auto, cleared start) -> row cleaned up.
             cleared = await client.put(
                 "/api/v1/probes/aa:bb:cc:dd:ee:02/prediction",
@@ -208,6 +225,7 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
                 "target_ambient_c": None,
                 "known_thickness_mm": None,
                 "started_at": None,
+                "resting_started_at": None,
             })
             predictions = (await client.get("/api/v1/probes/predictions")).json()
             self.assertNotIn("aa:bb:cc:dd:ee:02", predictions)

@@ -39,6 +39,8 @@ export type ProbePredictionPayload = {
   known_thickness_mm?: number | null
   started_at?: string | null
   start_now?: boolean
+  resting_started_at?: string | null
+  rest_now?: boolean
 }
 
 function formatTempInput(tempC: number | null | undefined, unit: Unit): string {
@@ -298,19 +300,23 @@ export default function ProbePredictionControl({
     await commitThicknessField('')
   }
 
-  async function handleHeatStart(mode: 'now' | 'clear' | number) {
+  async function handleHeatStart(mode: 'now' | 'rest' | 'resume' | 'clear' | number) {
     setBusy(true)
     setError('')
     try {
       if (mode === 'now') {
         await onUpdate(probe.id, { start_now: true })
+      } else if (mode === 'rest') {
+        await onUpdate(probe.id, { rest_now: true })
+      } else if (mode === 'resume') {
+        await onUpdate(probe.id, { resting_started_at: null })
       } else if (mode === 'clear') {
         await onUpdate(probe.id, { started_at: null })
       } else {
         await onUpdate(probe.id, { started_at: new Date(mode).toISOString() })
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update heat start.')
+      setError(err instanceof Error ? err.message : 'Could not update heat state.')
     } finally {
       setBusy(false)
     }
@@ -324,6 +330,12 @@ export default function ProbePredictionControl({
   const hasStarted = Number.isFinite(startedMs)
   const startedLabel = hasStarted
     ? new Date(startedMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : null
+  const restingMs = hasStarted && probe.resting_started_at ? Date.parse(probe.resting_started_at) : Number.NaN
+  const isResting = Number.isFinite(restingMs) || (hasStarted && prediction?.state === 'resting')
+  const restingDisplayMs = Number.isFinite(restingMs) ? restingMs : (prediction?.restingStartedAtMs ?? null)
+  const restingLabel = restingDisplayMs !== null
+    ? new Date(restingDisplayMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
     : null
 
   const detectedHeatMs = !hasStarted && prediction?.detectedHeatStartMs != null
@@ -734,31 +746,70 @@ export default function ProbePredictionControl({
 
       <div className="probe-heat-row">
         {hasStarted ? (
-          <>
-            <span className="probe-heat-status">On heat · {startedLabel}</span>
-            {!readOnly && (
-              <div className="probe-heat-actions">
-                <button
-                  type="button"
-                  className="compact-btn"
-                  title="Restart heat start time from now"
-                  disabled={busy}
-                  onClick={() => void handleHeatStart('now')}
-                >
-                  Restart
-                </button>
-                <button
-                  type="button"
-                  className="compact-btn"
-                  title="Clear heat start time"
-                  disabled={busy}
-                  onClick={() => void handleHeatStart('clear')}
-                >
-                  Clear
-                </button>
-              </div>
-            )}
-          </>
+          isResting ? (
+            <>
+              <span className="probe-heat-status probe-resting-status">
+                Off heat · Resting{restingLabel ? ` · ${restingLabel}` : ''}
+              </span>
+              {!readOnly && (
+                <div className="probe-heat-actions">
+                  <button
+                    type="button"
+                    className="compact-btn heat-start-btn"
+                    title="Return probe to active heating"
+                    disabled={busy}
+                    onClick={() => void handleHeatStart('resume')}
+                  >
+                    Resume heat
+                  </button>
+                  <button
+                    type="button"
+                    className="compact-btn"
+                    title="End this cook and clear heat start time"
+                    disabled={busy}
+                    onClick={() => void handleHeatStart('clear')}
+                  >
+                    End cook
+                  </button>
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <span className="probe-heat-status">On heat · {startedLabel}</span>
+              {!readOnly && (
+                <div className="probe-heat-actions">
+                  <button
+                    type="button"
+                    className="compact-btn"
+                    title="Mark food pulled off heat to rest"
+                    disabled={busy}
+                    onClick={() => void handleHeatStart('rest')}
+                  >
+                    Rest
+                  </button>
+                  <button
+                    type="button"
+                    className="compact-btn"
+                    title="Restart heat start time from now"
+                    disabled={busy}
+                    onClick={() => void handleHeatStart('now')}
+                  >
+                    Restart
+                  </button>
+                  <button
+                    type="button"
+                    className="compact-btn"
+                    title="End this cook and clear heat start time"
+                    disabled={busy}
+                    onClick={() => void handleHeatStart('clear')}
+                  >
+                    End cook
+                  </button>
+                </div>
+              )}
+            </>
+          )
         ) : !readOnly ? (
           <button
             type="button"

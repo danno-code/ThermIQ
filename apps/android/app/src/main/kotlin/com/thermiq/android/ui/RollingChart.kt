@@ -238,6 +238,13 @@ fun RollingTemperatureChart(
     } else {
         emptyList()
     }
+    val restingMarkers = if (isPrediction && hasDisplayedOnHeat) {
+        onHeatIndexed.mapNotNull { (_, p) ->
+            p.resting_started_at?.let { parseUtcInstant(it)?.toEpochMilli() }
+        }.filter { it in predStartMs..nowMs }.distinct()
+    } else {
+        emptyList()
+    }
 
     if (isPrediction) {
         if (isShaftProfile) {
@@ -905,6 +912,19 @@ fun RollingTemperatureChart(
                             val x = xNorm * size.width
                             drawLine(
                                 color = Color(0xFFFFBE76).copy(alpha = 0.85f),
+                                start = Offset(x, 0f),
+                                end = Offset(x, size.height),
+                                strokeWidth = 1.3.dp.toPx(),
+                                pathEffect = dotEffect,
+                            )
+                        }
+
+                        // Vertical "Resting" marker lines in Prediction mode
+                        restingMarkers.forEach { restTs ->
+                            val xNorm = ((restTs - xMin) / xSpan).toFloat().coerceIn(0f, 1f)
+                            val x = xNorm * size.width
+                            drawLine(
+                                color = Color(0xFF8EB9FF).copy(alpha = 0.85f),
                                 start = Offset(x, 0f),
                                 end = Offset(x, size.height),
                                 strokeWidth = 1.3.dp.toPx(),

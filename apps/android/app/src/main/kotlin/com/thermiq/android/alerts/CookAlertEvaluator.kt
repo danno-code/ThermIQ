@@ -61,6 +61,8 @@ data class SseActiveProbeStatus(
     val core_temp_c: Double? = null,
     val target_temp_c: Double? = null,
     val started_at: String,
+    val phase: String = "on_heat",
+    val resting_started_at: String? = null,
     val reached: Boolean = false,
     val stale: Boolean = false,
 )
@@ -159,7 +161,9 @@ fun evaluateCookAlerts(
         val reachedKey = "target_reached:$sessionKey"
         val headsUpKey = "heads_up:$sessionKey"
 
-        if (pred.state == ProbePredictionStatus.REACHED) {
+        if (pred.state == ProbePredictionStatus.REACHED ||
+            (pred.state == ProbePredictionStatus.RESTING && pred.targetReached)
+        ) {
             if (isFirstPass) {
                 tracker.firedKeys.add(reachedKey)
                 tracker.firedKeys.add(headsUpKey)

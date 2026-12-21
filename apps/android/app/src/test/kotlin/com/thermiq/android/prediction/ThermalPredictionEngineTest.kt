@@ -301,4 +301,45 @@ class ThermalPredictionEngineTest {
             kotlin.math.abs(predRemMin - trueRemMin) <= 3.5,
         )
     }
+
+    @Test
+    fun belowTargetPullAndServerRestingStartedAtReportOffHeatResting() {
+        val startMs = 1_766_275_200_000L
+        val restMs = startMs + 16L * 60_000L
+        val snaps = (0..18).map { min ->
+            val tMs = startMs + min * 60_000L
+            val core = if (min <= 15) 12.0 + min * 3.8 else 69.0 + (min - 15) * 0.5
+            val amb = if (min <= 15) 170.0 else 170.0 - (min - 15) * 25.0
+            snap(epochMs = tMs, coreC = core, ambientC = amb)
+        }
+        val fitMs = startMs + 18L * 60_000L
+        val autoRest = predictProbe(
+            snapshots = snaps,
+            probe = ProbeInfo(
+                id = "p1",
+                name = "Probe 1",
+                target_temp_c = 76.67,
+                prediction_started_at = Instant.ofEpochMilli(startMs).toString(),
+            ),
+            fitTimeMs = fitMs,
+        )
+        assertEquals(ProbePredictionStatus.RESTING, autoRest.state)
+        assertEquals(false, autoRest.targetReached)
+        assertEquals("Off heat · Resting", formatPredictionSummary(autoRest, TemperatureUnit.F))
+
+        val serverRest = predictProbe(
+            snapshots = snaps.take(10),
+            probe = ProbeInfo(
+                id = "p1",
+                name = "Probe 1",
+                target_temp_c = null,
+                prediction_started_at = Instant.ofEpochMilli(startMs).toString(),
+                resting_started_at = Instant.ofEpochMilli(restMs).toString(),
+            ),
+            fitTimeMs = startMs + 10L * 60_000L,
+        )
+        assertEquals(ProbePredictionStatus.RESTING, serverRest.state)
+        assertEquals(restMs, serverRest.restingStartedAtMs)
+        assertEquals("Off heat · Resting", formatPredictionSummary(serverRest, TemperatureUnit.F))
+    }
 }

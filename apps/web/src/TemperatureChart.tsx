@@ -239,7 +239,7 @@ export default function TemperatureChart({
 
   const predictionConfigKey = useMemo(() => (
     `${feedKey}|${probes.map((p) => (
-      `${p.id}:${p.name}:${p.food_type ?? ''}:${p.target_temp_c ?? ''}:${p.target_ambient_c ?? ''}:${p.known_thickness_mm ?? ''}:${p.prediction_started_at ?? ''}`
+      `${p.id}:${p.name}:${p.food_type ?? ''}:${p.target_temp_c ?? ''}:${p.target_ambient_c ?? ''}:${p.known_thickness_mm ?? ''}:${p.prediction_started_at ?? ''}:${p.resting_started_at ?? ''}`
     )).join(',')}`
   ), [feedKey, probes])
 
@@ -370,11 +370,16 @@ export default function TemperatureChart({
         (predictionFit?.predictions ?? []).map((entry) => [entry.probeId, entry]),
       )
 
-      // Collect unique "On heat" timestamps inside the visible actual range.
+      // Collect unique "On heat" and "Resting" timestamps inside the visible actual range.
       const onHeatIndexed = filterOnHeatProbesWithIndex(activeProbes)
       const heatStartMarkers = [...new Set(
         onHeatIndexed
           .map(({ probe }) => (probe.prediction_started_at ? Date.parse(probe.prediction_started_at) : Number.NaN))
+          .filter((ts) => Number.isFinite(ts) && ts >= predWindow.startMs && ts <= predictionLiveNowMs),
+      )]
+      const restingMarkers = [...new Set(
+        onHeatIndexed
+          .map(({ probe }) => (probe.resting_started_at ? Date.parse(probe.resting_started_at) : Number.NaN))
           .filter((ts) => Number.isFinite(ts) && ts >= predWindow.startMs && ts <= predictionLiveNowMs),
       )]
 
@@ -415,6 +420,14 @@ export default function TemperatureChart({
                   name: 'On heat',
                   lineStyle: { color: '#ffbe76', type: 'dotted', width: 1 },
                   label: { show: true, formatter: 'On heat', color: '#ffbe76', position: 'insideStartTop' },
+                })
+              }
+              for (const restTs of restingMarkers) {
+                markLineData.push({
+                  xAxis: restTs,
+                  name: 'Resting',
+                  lineStyle: { color: '#8eb9ff', type: 'dotted', width: 1 },
+                  label: { show: true, formatter: 'Resting', color: '#8eb9ff', position: 'insideMiddleTop' },
                 })
               }
               if (
@@ -516,6 +529,14 @@ export default function TemperatureChart({
                 name: 'On heat',
                 lineStyle: { color: '#ffbe76', type: 'dotted', width: 1 },
                 label: { show: true, formatter: 'On heat', color: '#ffbe76', position: 'insideStartTop' },
+              })
+            }
+            for (const restTs of restingMarkers) {
+              markLineData.push({
+                xAxis: restTs,
+                name: 'Resting',
+                lineStyle: { color: '#8eb9ff', type: 'dotted', width: 1 },
+                label: { show: true, formatter: 'Resting', color: '#8eb9ff', position: 'insideMiddleTop' },
               })
             }
           }

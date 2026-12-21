@@ -20,6 +20,7 @@ def _make_snapshot(
     core_c: float | None = 60.0,
     target_c: float | None = 76.67,
     started_at: datetime | None = None,
+    resting_started_at: datetime | None = None,
     quality: str = "valid",
     measured_at: datetime | None = None,
 ) -> TelemetrySnapshot:
@@ -50,6 +51,7 @@ def _make_snapshot(
                 food_type="chicken_breast",
                 target_temp_c=target_c,
                 prediction_started_at=started_at,
+                resting_started_at=resting_started_at,
             )
         ],
         readings=readings,
@@ -205,3 +207,53 @@ class CookAlertStreamTests(IsolatedAsyncioTestCase):
         alert_events = [item for item in parsed if item[0] == "alert"]
         self.assertEqual(len(alert_events), 1)
         self.assertEqual(alert_events[0][1]["kind"], "target_reached")
+
+    def test_resting_phase_suppresses_heads_up_and_offline_but_allows_carryover_reached(self):
+        t0 = datetime(2026, 12, 20, 3, 0, 0, tzinfo=UTC)
+        started = t0 - timedelta(minutes=25)
+        resting = t0 - timedelta(minutes=1)
+        tracker = AlertTracker()
+
+        # First pass below target while resting -> phase is 'resting', no heads_up.
+        status, evts = evaluate_cook_alert_frame(
+            _make_snapshot(t0, core_c=74.0, target_c=76.67, started_at=started, resting_started_at=resting),
+            t0,
+            "F",
+            tracker,
+        )
+        self.assertEqual(status["active_probes"][0]["phase"], "resting")
+        self.assertIsNotNone(status["active_probes"][0]["resting_started_at"])
+        self.assertEqual(evts, [])
+
+        # Missing/offline readings during rest do NOT fire probe_offline.
+        for offset in (10, 80):
+            now = t0 + timedelta(seconds=offset)
+            _, off_evts = evaluate_cook_alert_frame(
+                _make_snapshot(now, core_c=None, quality="missing", target_c=76.67, started_at=started, resting_started_at=resting),
+                now,
+                "F",
+                tracker,
+            )
+            self.assertEqual(off_evts, [])
+
+        # Rapid climb to just below target while resting does NOT fire heads_up.
+        for sec, temp in ((100, 74.0), (150, 75.0), (200, 76.0)):
+            now = t0 + timedelta(seconds=sec)
+            _, hu_evts = evaluate_cook_alert_frame(
+                _make_snapshot(now, core_c=temp, target_c=76.67, started_at=started, resting_started_at=resting),
+                now,
+                "F",
+                tracker,
+            )
+            self.assertEqual(hu_evts, [])
+
+        # Carryover crosses target during rest -> still fires target_reached!
+        hit_now = t0 + timedelta(seconds=230)
+        _, hit_evts = evaluate_cook_alert_frame(
+            _make_snapshot(hit_now, core_c=76.9, target_c=76.67, started_at=started, resting_started_at=resting),
+            hit_now,
+            "F",
+            tracker,
+        )
+        self.assertEqual(len(hit_evts), 1)
+        self.assertEqual(hit_evts[0]["kind"], "target_reached")

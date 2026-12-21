@@ -120,10 +120,14 @@ object CookNotificationHelper {
                 val core = probe.core_temp_c?.let {
                     String.format(Locale.US, "%.1f%s", celsiusToDisplayValue(it, unit), unit.symbol)
                 } ?: "—"
-                val target = probe.target_temp_c?.let {
-                    " → " + String.format(Locale.US, "%.0f%s", celsiusToDisplayValue(it, unit), unit.symbol)
-                }.orEmpty()
-                "${probe.name}: $core$target"
+                if (probe.phase == "resting") {
+                    "${probe.name}: Resting · $core"
+                } else {
+                    val target = probe.target_temp_c?.let {
+                        " → " + String.format(Locale.US, "%.0f%s", celsiusToDisplayValue(it, unit), unit.symbol)
+                    }.orEmpty()
+                    "${probe.name}: $core$target"
+                }
             }
         }
 

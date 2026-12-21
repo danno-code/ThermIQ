@@ -96,6 +96,8 @@ export type ProbePrediction = {
   targetAmbientC: number | null
   knownThicknessMm: number | null
   startedAtMs: number | null
+  restingStartedAtMs: number | null
+  targetReached: boolean
   detectedHeatStartMs: number | null
   currentCoreC: number | null
   etaMs: number | null
@@ -329,10 +331,12 @@ export function detectProbeRemoved(
 export function detectPulledForRest(
   ambientSamples: SamplePoint[],
   currentCoreC: number,
-  targetTempC: number,
+  _targetTempC: number | null,
   fitTimeMs: number,
+  totalCoreRiseC = 10,
 ): boolean {
-  if (currentCoreC < targetTempC || ambientSamples.length < 3) return false
+  if (ambientSamples.length < 3) return false
+  if (currentCoreC < 38 && totalCoreRiseC < 4.0) return false
   const latestAmb = ambientSamples[ambientSamples.length - 1]
   if (fitTimeMs - latestAmb.t > PREDICTION_STALE_LIMIT_MS) return false
 
@@ -341,7 +345,7 @@ export function detectPulledForRest(
     if (s.v > maxAmb) maxAmb = s.v
   }
   // Only evaluate pull-for-rest for cooks run in a meaningfully hotter cooker.
-  if (maxAmb < Math.max(currentCoreC, targetTempC) + 25) return false
+  if (maxAmb < Math.max(75, currentCoreC + 25)) return false
 
   const dropFromPeakC = maxAmb - latestAmb.v
   const pulledOut = dropFromPeakC >= 28 || latestAmb.v < currentCoreC + 10
@@ -1651,6 +1655,7 @@ export function predictProbe(
     target_ambient_c?: number | null
     known_thickness_mm?: number | null
     prediction_started_at?: string | null
+    resting_started_at?: string | null
   },
   fitTimeMs: number,
   ambientHorizonMs = 30 * 60 * 1000,
@@ -1670,6 +1675,10 @@ export function predictProbe(
     : null
   const parsedStart = probe.prediction_started_at ? Date.parse(probe.prediction_started_at) : Number.NaN
   const startedAtMs = Number.isFinite(parsedStart) ? parsedStart : null
+  const parsedResting = startedAtMs !== null && probe.resting_started_at
+    ? Date.parse(probe.resting_started_at)
+    : Number.NaN
+  const restingStartedAtMs = Number.isFinite(parsedResting) ? parsedResting : null
 
   const ambientMinTs = startedAtMs !== null
     ? Math.max(startedAtMs - START_TOLERANCE_MS, fitTimeMs - AMBIENT_WINDOW_MS)
@@ -1718,6 +1727,8 @@ export function predictProbe(
     targetAmbientC,
     knownThicknessMm,
     startedAtMs,
+    restingStartedAtMs,
+    targetReached: false,
     detectedHeatStartMs,
     currentCoreC,
     etaMs: null,
@@ -1779,26 +1790,52 @@ export function predictProbe(
     submergedShaftCount: thicknessEstimate?.submergedShaftCount ?? liveSubmergedCount,
   }
 
-  if (targetTempC === null) {
-    return { ...baseWithThickness, state: 'disabled' }
+  let peakCoreC = currentCoreC
+  for (const sample of allCoreSinceStart) {
+    if (sample.v > peakCoreC) peakCoreC = sample.v
+  }
+  const targetReached = targetTempC !== null && peakCoreC >= targetTempC
+  const baseWithPeak: Omit<ProbePrediction, 'state'> = {
+    ...baseWithThickness,
+    targetReached,
   }
 
-  if (currentCoreC >= targetTempC) {
-    const pulledForRest = detectPulledForRest(ambientSamples, currentCoreC, targetTempC, fitTimeMs)
+  if (restingStartedAtMs !== null) {
     return {
-      ...baseWithThickness,
-      state: pulledForRest ? 'resting' : 'reached',
+      ...baseWithPeak,
+      state: 'resting',
+      restingStartedAtMs,
       remainingMs: 0,
       etaMs: fitTimeMs,
     }
   }
 
-  let peakCoreC = currentCoreC
-  for (const sample of allCoreSinceStart) {
-    if (sample.v > peakCoreC) peakCoreC = sample.v
+  if (detectPulledForRest(ambientSamples, currentCoreC, targetTempC, fitTimeMs, totalCoreRiseC)) {
+    return {
+      ...baseWithPeak,
+      state: 'resting',
+      restingStartedAtMs: fitTimeMs,
+      remainingMs: 0,
+      etaMs: fitTimeMs,
+    }
   }
+
+  if (targetTempC === null) {
+    return { ...baseWithPeak, state: 'disabled' }
+  }
+
+  if (currentCoreC >= targetTempC) {
+    return {
+      ...baseWithPeak,
+      state: 'reached',
+      targetReached: true,
+      remainingMs: 0,
+      etaMs: fitTimeMs,
+    }
+  }
+
   if (peakCoreC >= targetTempC) {
-    return { ...baseWithThickness, state: 'resting', remainingMs: 0, etaMs: fitTimeMs }
+    return { ...baseWithPeak, state: 'resting', targetReached: true, remainingMs: 0, etaMs: fitTimeMs }
   }
 
   const fitMinTs = Math.max(startedAtMs - START_TOLERANCE_MS, fitTimeMs - FIT_WINDOW_MS)
@@ -2041,7 +2078,7 @@ export function formatPredictionSummary(
     case 'reached':
       return 'Target reached'
     case 'resting':
-      return 'Target reached · Resting'
+      return result.targetReached ? 'Target reached · Resting' : 'Off heat · Resting'
     case 'removed':
       return 'Probe removed'
     case 'insufficient': {
