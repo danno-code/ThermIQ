@@ -16,8 +16,9 @@ import {
   type PredictionWindow, type ProbePrediction,
 } from './prediction.ts'
 import {
-  PROFILE_DEPTH_SERIES, buildEyeChartSeriesEntries, filterOnHeatProbesWithIndex,
-  isProbeOnHeat, resolveEyeChartMode,
+  PROFILE_DEPTH_SERIES, buildEyeChartSeriesEntries, buildProbeAmbientReadouts,
+  filterOnHeatProbesWithIndex, isProbeOnHeat, resolveDisplayedProbesWithIndex,
+  resolveEyeChartMode,
 } from './probeOverlay.ts'
 import type { Snapshot, Unit } from './telemetry.ts'
 
@@ -27,7 +28,7 @@ use([
 ])
 
 type Channel = HistoryChannel | `profile:${string}`
-type ChartMode = 'standard' | 'scroll' | 'prediction'
+type ChartMode = 'scroll' | 'prediction'
 type TooltipItem = {
   axisValue?: number | string
   marker?: string
@@ -130,12 +131,28 @@ export default function TemperatureChart({
   const chart = useRef<EChartsType>(null)
   const [channel, setChannel] = useState<Channel>('food_core')
   const [windowId, setWindowId] = useState<HistoryWindowId>('10m')
-  const [mode, setMode] = useState<ChartMode>('standard')
+  const [mode, setMode] = useState<ChartMode>('scroll')
   const [plotEyeChart, setPlotEyeChart] = useState(false)
+  const [activeCookOnly, setActiveCookOnly] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('thermiq.activeCookOnly') !== '0'
+    } catch {
+      return true
+    }
+  })
   const [startingAll, setStartingAll] = useState(false)
   const activeEyeChart = !saved && eyeChartModesEnabled && plotEyeChart
-  const effectiveMode: ChartMode = saved ? 'standard' : resolveEyeChartMode(mode, activeEyeChart)
-  const previousMode = useRef<ChartMode>(effectiveMode)
+  const effectiveMode: ChartMode = resolveEyeChartMode(mode, activeEyeChart)
+  const previousMode = useRef<string>(saved ? 'saved' : effectiveMode)
+
+  function toggleActiveCookOnly(next: boolean) {
+    setActiveCookOnly(next)
+    try {
+      window.localStorage.setItem('thermiq.activeCookOnly', next ? '1' : '0')
+    } catch {
+      // Ignore storage failures
+    }
+  }
 
   useEffect(() => {
     if (!eyeChartModesEnabled && plotEyeChart) {
@@ -273,7 +290,7 @@ export default function TemperatureChart({
     snapshot.readings.some((entry) => (
       entry.quality === 'valid' && (
         activeEyeChart
-          ? entry.sensor_type === 'food_core' || entry.sensor_type === 'internal_shaft' || entry.sensor_type === 'ambient'
+          ? entry.sensor_type === 'food_core' || entry.sensor_type === 'internal_shaft'
           : isShaftProfile
             ? entry.probe_id === activeProfileProbe.id && (
               entry.sensor_type === 'food_core' || entry.sensor_type === 'internal_shaft' || entry.sensor_type === 'ambient'
@@ -287,6 +304,11 @@ export default function TemperatureChart({
   const earliestValid = validTimestamps[0]
   const anchorNow = Math.max(nowMs, validTimestamps.at(-1) ?? 0)
   const sourceLabel = (visibleHistory.at(-1) ?? latestFeed)?.source === 'simulator' ? 'Simulated readings' : 'Probe readings'
+  const filterResolution = resolveDisplayedProbesWithIndex(probes, activeCookOnly, !saved && effectiveMode === 'prediction')
+  const eyeChartAmbientReadouts = useMemo(
+    () => (activeEyeChart ? buildProbeAmbientReadouts(visibleHistory, filterResolution.items, unit) : []),
+    [activeEyeChart, filterResolution.items, unit, visibleHistory],
+  )
 
   let subtitle = `Saved cook history · ${sourceLabel}`
   if (!saved) {
@@ -299,10 +321,13 @@ export default function TemperatureChart({
       subtitle = `No valid readings in the last ${selectedWindow.label} · ${sourceLabel}`
     } else {
       const spanMs = Math.min(selectedWindow.ms, Math.max(0, anchorNow - earliestValid))
-      const eyeTag = activeEyeChart ? 'Eye chart (all sensors) · ' : ''
+      const eyeTag = activeEyeChart ? 'Eye chart (core + shafts) · ' : ''
+      const filterTag = !isShaftProfile && activeCookOnly
+        ? (filterResolution.fellBackToAll ? ' · All probes (none on heat)' : ' · Active cook probes')
+        : ''
       subtitle = spanMs < selectedWindow.ms * 0.9
-        ? `${eyeTag}Showing last ${formatHistorySpan(spanMs)} (of ${selectedWindow.label} requested) · ${sourceLabel}`
-        : `${eyeTag}Last ${selectedWindow.label} · ${sourceLabel}`
+        ? `${eyeTag}Showing last ${formatHistorySpan(spanMs)} (of ${selectedWindow.label} requested)${filterTag} · ${sourceLabel}`
+        : `${eyeTag}Last ${selectedWindow.label}${filterTag} · ${sourceLabel}`
     }
   }
 
@@ -320,18 +345,20 @@ export default function TemperatureChart({
     }
   }, [])
 
-  const scrollNowMs = effectiveMode === 'scroll' ? nowMs : 0
-  const scrollFallbackAnchorMs = effectiveMode === 'scroll' ? anchorNow : 0
-  const predictionLiveNowMs = effectiveMode === 'prediction' ? nowMs : 0
+  const isSavedTimeline = saved
+  const scrollNowMs = !saved && effectiveMode === 'scroll' ? nowMs : 0
+  const scrollFallbackAnchorMs = !saved && effectiveMode === 'scroll' ? anchorNow : 0
+  const predictionLiveNowMs = !saved && effectiveMode === 'prediction' ? nowMs : 0
 
   useEffect(() => {
     const latest = visibleHistory.at(-1) ?? latestFeed
     const activeProbes = latest?.probes ?? []
-    const isScroll = effectiveMode === 'scroll'
-    const isPrediction = effectiveMode === 'prediction'
+    const isScroll = !isSavedTimeline && effectiveMode === 'scroll'
+    const isPrediction = !isSavedTimeline && effectiveMode === 'prediction'
+    const currentAxisMode = isSavedTimeline ? 'saved' : effectiveMode
 
-    const modeChanged = previousMode.current !== effectiveMode
-    previousMode.current = effectiveMode
+    const modeChanged = previousMode.current !== currentAxisMode
+    previousMode.current = currentAxisMode
 
     if (isPrediction) {
       const predWindow = predictionFit?.window ?? {
@@ -598,8 +625,11 @@ export default function TemperatureChart({
     }
 
     const baseChannel: HistoryChannel = effectiveChannel === 'ambient' ? 'ambient' : 'food_core'
+    const displayedIndexed = isSavedTimeline
+      ? activeProbes.map((probe, originalIndex) => ({ probe, originalIndex }))
+      : resolveDisplayedProbesWithIndex(activeProbes, activeCookOnly, false).items
     const rawEntries = activeEyeChart
-      ? buildEyeChartSeriesEntries(visibleHistory, activeProbes, unit, {
+      ? buildEyeChartSeriesEntries(visibleHistory, displayedIndexed, unit, {
         recentCutoff,
         stride,
         bucketSeconds: serverHistory.bucketSeconds,
@@ -619,10 +649,10 @@ export default function TemperatureChart({
             sensorIndex: depth.sensorIndex,
           }),
         }))
-        : activeProbes.map((probe, index) => ({
+        : displayedIndexed.map(({ probe, originalIndex }) => ({
           id: probe.id,
           name: probe.name,
-          color: colors[index % colors.length],
+          color: colors[originalIndex % colors.length],
           width: 2,
           dashed: false,
           data: buildProbeSeriesData(visibleHistory, probe.id, baseChannel, unit, {
@@ -710,8 +740,8 @@ export default function TemperatureChart({
       series,
     }, modeChanged ? { notMerge: true } : { replaceMerge: ['series'] })
   }, [
-    activeEyeChart, activeProfileProbe, effectiveChannel, effectiveMode, isShaftProfile,
-    latestFeed, predictionFit, predictionLiveNowMs,
+    activeCookOnly, activeEyeChart, activeProfileProbe, effectiveChannel, effectiveMode,
+    isSavedTimeline, isShaftProfile, latestFeed, predictionFit, predictionLiveNowMs,
     recentCutoff, saved, scrollFallbackAnchorMs, scrollNowMs,
     selectedWindow.ms, selectedWindow.tickMs, serverHistory.bucketSeconds, stride,
     timeline, unit, visibleHistory,
@@ -747,6 +777,22 @@ export default function TemperatureChart({
                   Plot the eye chart
                 </label>
               )}
+              <label className={`eye-chart-toggle${(effectiveMode === 'prediction' || isShaftProfile) ? ' control-disabled' : ''}`}>
+                <input
+                  type="checkbox"
+                  checked={effectiveMode === 'prediction' ? true : activeCookOnly}
+                  disabled={effectiveMode === 'prediction' || isShaftProfile}
+                  title={
+                    effectiveMode === 'prediction'
+                      ? 'Prediction mode always hides probes not marked On heat'
+                      : isShaftProfile
+                        ? 'Single-probe shaft profile displays the selected probe'
+                        : 'Hide idle probes when at least one probe is marked On heat'
+                  }
+                  onChange={(event) => toggleActiveCookOnly(event.target.checked)}
+                />
+                Active cook only
+              </label>
               <label className={activeEyeChart ? 'control-disabled' : undefined}>
                 Mode
                 <select
@@ -755,7 +801,6 @@ export default function TemperatureChart({
                   title={activeEyeChart ? 'Eye chart forces Scrolling mode' : undefined}
                   onChange={(event) => setMode(event.target.value as ChartMode)}
                 >
-                  <option value="standard">Standard</option>
                   <option value="scroll">Scrolling</option>
                   <option value="prediction">Prediction</option>
                 </select>
@@ -812,7 +857,22 @@ export default function TemperatureChart({
           )}
         </div>
       </div>
-      {effectiveMode === 'prediction' && predictionFit && (() => {
+      {activeEyeChart && eyeChartAmbientReadouts.length > 0 && (
+        <ul className="eye-chart-ambient-bar" aria-label="Ambient probe temperatures">
+          {eyeChartAmbientReadouts.map((entry) => (
+            <li key={entry.probeId}>
+              <span
+                className="prediction-dot"
+                style={{ background: colors[entry.originalIndex % colors.length] }}
+                aria-hidden="true"
+              />
+              <strong>{entry.probeName} Amb:</strong> {entry.tempText}
+            </li>
+          ))}
+          <li className="eye-chart-legend-note">Ambient excluded from Y axis · Bold = core · Dashed = S4</li>
+        </ul>
+      )}
+      {!saved && effectiveMode === 'prediction' && predictionFit && (() => {
         const displayedPredictions = predictionFit.predictions.filter((entry) => (
           entry.startedAtMs !== null
           && (!isShaftProfile || !activeProfileProbe || entry.probeId === activeProfileProbe.id)

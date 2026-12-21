@@ -99,12 +99,14 @@ fun RollingTemperatureChart(
     readOnly: Boolean,
     enableEyeChartModes: Boolean,
     plotEyeChart: Boolean,
+    activeCookOnly: Boolean,
     predictionFit: PredictionFit?,
     actionBusy: Boolean,
     onModeChange: (ChartMode) -> Unit,
     onWindowChange: (String) -> Unit,
     onChannelChange: (ChartChannel) -> Unit,
     onPlotEyeChartChange: (Boolean) -> Unit,
+    onActiveCookOnlyChange: (Boolean) -> Unit,
     onStartAllOnHeat: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -151,8 +153,7 @@ fun RollingTemperatureChart(
                 entry.quality == "valid" && entry.temperature_c != null && entry.temperature_c.isFinite() &&
                     when {
                         activeEyeChart -> entry.sensor_type == "food_core" ||
-                            entry.sensor_type == "internal_shaft" ||
-                            entry.sensor_type == "ambient"
+                            entry.sensor_type == "internal_shaft"
                         isShaftProfile -> entry.probe_id == activeProfileProbe.id && (
                             entry.sensor_type == "food_core" ||
                                 entry.sensor_type == "internal_shaft" ||
@@ -176,6 +177,18 @@ fun RollingTemperatureChart(
         "Probe readings"
     }
 
+    val filterResolution = remember(probes, activeCookOnly, isPrediction) {
+        resolveDisplayedProbesWithIndex(
+            probes = probes,
+            activeCookOnly = activeCookOnly,
+            forceOnHeatOnly = isPrediction,
+        )
+    }
+    val displayedIndexed = filterResolution.items
+    val eyeChartAmbientReadouts = remember(activeEyeChart, latestFeed, displayedIndexed, unit) {
+        if (activeEyeChart) buildEyeChartAmbientReadouts(latestFeed, displayedIndexed, unit) else emptyList()
+    }
+
     val subtitle = when {
         isPrediction -> {
             val fitLabel = predictionFit?.let {
@@ -186,11 +199,16 @@ fun RollingTemperatureChart(
         earliestValid == null -> "No valid readings in the last ${selectedWindow.label} · $sourceLabel"
         else -> {
             val spanMs = minOf(selectedWindow.durationMs, max(0L, anchorNow - earliestValid))
-            val eyeTag = if (activeEyeChart) "Eye chart (all sensors) · " else ""
-            if (spanMs < selectedWindow.durationMs * 0.9) {
-                "${eyeTag}Showing last ${formatHistorySpan(spanMs)} (of ${selectedWindow.label} requested) · $sourceLabel"
+            val eyeTag = if (activeEyeChart) "Eye chart (core + shafts) · " else ""
+            val filterTag = if (!isShaftProfile && activeCookOnly) {
+                if (filterResolution.fellBackToAll) " · All probes (none on heat)" else " · Active cook probes"
             } else {
-                "${eyeTag}Last ${selectedWindow.label} · $sourceLabel"
+                ""
+            }
+            if (spanMs < selectedWindow.durationMs * 0.9) {
+                "${eyeTag}Showing last ${formatHistorySpan(spanMs)} (of ${selectedWindow.label} requested)$filterTag · $sourceLabel"
+            } else {
+                "${eyeTag}Last ${selectedWindow.label}$filterTag · $sourceLabel"
             }
         }
     }
@@ -384,7 +402,7 @@ fun RollingTemperatureChart(
         val rawEntries = when {
             activeEyeChart -> buildEyeChartPlotSeries(
                 snapshots = visibleHistory,
-                probes = probes,
+                indexedProbes = displayedIndexed,
                 unit = unit,
                 recentCutoffMs = merged.recentCutoffMs,
                 stride = merged.stride,
@@ -409,11 +427,11 @@ fun RollingTemperatureChart(
                     ),
                 )
             }
-            else -> probes.mapIndexed { idx, probe ->
+            else -> displayedIndexed.map { (originalIdx, probe) ->
                 PlotSeries(
                     id = probe.id,
                     label = probe.name,
-                    color = ThermIqColors.ProbePalette[idx % ThermIqColors.ProbePalette.size],
+                    color = ThermIqColors.ProbePalette[originalIdx % ThermIqColors.ProbePalette.size],
                     strokeDp = 2.1f,
                     dashed = false,
                     points = buildProbeSeriesData(
@@ -529,6 +547,46 @@ fun RollingTemperatureChart(
                 }
             }
 
+            val activeFilterEnabled = !isPrediction && !isShaftProfile
+            val activeFilterChecked = if (isPrediction) true else activeCookOnly
+            Row(
+                modifier = Modifier
+                    .background(
+                        if (activeFilterChecked) ThermIqColors.TealContainer.copy(alpha = if (activeFilterEnabled) 1f else 0.55f)
+                        else ThermIqColors.Background,
+                        RoundedCornerShape(8.dp),
+                    )
+                    .border(
+                        1.dp,
+                        if (activeFilterChecked && activeFilterEnabled) ThermIqColors.TealBorder else ThermIqColors.Border,
+                        RoundedCornerShape(8.dp),
+                    )
+                    .clickable(enabled = activeFilterEnabled) { onActiveCookOnlyChange(!activeCookOnly) }
+                    .padding(end = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(
+                    checked = activeFilterChecked,
+                    enabled = activeFilterEnabled,
+                    onCheckedChange = { if (activeFilterEnabled) onActiveCookOnlyChange(it) },
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = ThermIqColors.Teal,
+                        checkmarkColor = ThermIqColors.Background,
+                    ),
+                    modifier = Modifier.size(34.dp),
+                )
+                Text(
+                    text = "Active cook only",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (activeFilterEnabled) {
+                        if (activeFilterChecked) ThermIqColors.TealText else ThermIqColors.TextPrimary
+                    } else {
+                        ThermIqColors.TextMuted
+                    },
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
             ChartDropdownSelector(
                 label = "Mode",
                 selectedText = if (activeEyeChart) ChartMode.SCROLLING.label else mode.label,
@@ -583,6 +641,38 @@ fun RollingTemperatureChart(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
                     Text("All on heat now", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        // Numeric ambient readout bar in Eye Chart mode (excluded from Y axis for readability)
+        if (activeEyeChart && eyeChartAmbientReadouts.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ThermIqColors.Background, RoundedCornerShape(8.dp))
+                    .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                eyeChartAmbientReadouts.forEach { entry ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(entry.color, CircleShape),
+                        )
+                        Text(
+                            text = "${entry.probeName} Amb: ${entry.tempText}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ThermIqColors.TextPrimary,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
             }
         }
@@ -924,7 +1014,7 @@ fun RollingTemperatureChart(
 
         // Legend & target markers note
         if (activeEyeChart) {
-            val groups = buildEyeChartLegendGroups(probes, plotSeries)
+            val groups = buildEyeChartLegendGroups(displayedIndexed, plotSeries)
             if (groups.isNotEmpty()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -948,7 +1038,7 @@ fun RollingTemperatureChart(
                         }
                     }
                     Text(
-                        text = "· Dashed = ambient",
+                        text = "· Bold = core · Dashed = S4 · Amb shown above",
                         style = MaterialTheme.typography.labelSmall,
                         color = ThermIqColors.TextMuted,
                     )

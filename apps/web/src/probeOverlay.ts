@@ -20,9 +20,12 @@ export const PROFILE_DEPTH_SERIES: readonly ProfileDepthSeriesDef[] = [
   { key: 'amb', label: 'Ambient', shortLabel: 'Amb', sensorType: 'ambient', sensorIndex: null, color: '#9fb0c0', width: 1.6 },
 ] as const
 
+export const EYE_CHART_DEPTH_SERIES: readonly ProfileDepthSeriesDef[] =
+  PROFILE_DEPTH_SERIES.filter((depth) => depth.key !== 'amb')
+
 /**
- * Distinct hue families per probe (Core, Shaft 1–4, Ambient) so all sensors across
- * multiple probes remain distinguishable on the eye chart.
+ * Distinct hue families per probe (Core, Shaft 1–4) so all internal sensors across
+ * multiple probes remain distinguishable on the eye chart without ambient scaling out the Y axis.
  */
 export const EYE_CHART_PROBE_PALETTES: readonly (readonly string[])[] = [
   // Probe 1 — Teal / Cyan
@@ -34,6 +37,16 @@ export const EYE_CHART_PROBE_PALETTES: readonly (readonly string[])[] = [
   // Probe 4 — Amber / Gold
   ['#ffbe76', '#e88b35', '#f2a14c', '#f7b66b', '#fcce92', '#c96f22'],
 ] as const
+
+export type IndexedProbe<T> = { probe: T; originalIndex: number }
+
+export type ProbeAmbientReadout = {
+  probeId: string
+  probeName: string
+  originalIndex: number
+  tempC: number | null
+  tempText: string
+}
 
 export type EyeChartSeriesEntry = {
   id: string
@@ -71,9 +84,59 @@ export function filterOnHeatProbesWithIndex<T extends { prediction_started_at?: 
   return result
 }
 
+export function resolveDisplayedProbesWithIndex<T extends { prediction_started_at?: string | null }>(
+  probes: readonly T[],
+  activeCookOnly: boolean,
+  forceOnHeatOnly: boolean,
+): { items: IndexedProbe<T>[]; fellBackToAll: boolean } {
+  const onHeat = filterOnHeatProbesWithIndex(probes)
+  if (forceOnHeatOnly) {
+    return { items: onHeat, fellBackToAll: false }
+  }
+  if (activeCookOnly) {
+    if (onHeat.length > 0) {
+      return { items: onHeat, fellBackToAll: false }
+    }
+    return {
+      items: probes.map((probe, originalIndex) => ({ probe, originalIndex })),
+      fellBackToAll: probes.length > 0,
+    }
+  }
+  return {
+    items: probes.map((probe, originalIndex) => ({ probe, originalIndex })),
+    fellBackToAll: false,
+  }
+}
+
+export function buildProbeAmbientReadouts(
+  snapshots: Snapshot[],
+  indexedProbes: readonly IndexedProbe<ProbeInfo>[],
+  unit: Unit,
+): ProbeAmbientReadout[] {
+  const latest = snapshots.at(-1)
+  return indexedProbes.map(({ probe, originalIndex }) => {
+    const reading = latest?.readings.find(
+      (entry) => entry.probe_id === probe.id && entry.sensor_type === 'ambient',
+    )
+    const tempC = reading?.quality === 'valid' && reading.temperature_c != null && Number.isFinite(reading.temperature_c)
+      ? reading.temperature_c
+      : null
+    const tempText = tempC !== null
+      ? `${(unit === 'F' ? tempC * 9 / 5 + 32 : tempC).toFixed(1)}°${unit}`
+      : '—'
+    return {
+      probeId: probe.id,
+      probeName: probe.name,
+      originalIndex,
+      tempC,
+      tempText,
+    }
+  })
+}
+
 export function buildEyeChartSeriesEntries(
   visibleHistory: Snapshot[],
-  probes: ProbeInfo[],
+  probesOrIndexed: readonly ProbeInfo[] | readonly IndexedProbe<ProbeInfo>[],
   unit: Unit,
   options: {
     recentCutoff?: number
@@ -83,10 +146,13 @@ export function buildEyeChartSeriesEntries(
 ): EyeChartSeriesEntry[] {
   const { recentCutoff = 0, stride = 1, bucketSeconds = 2 } = options
   const entries: EyeChartSeriesEntry[] = []
+  const indexedProbes: readonly IndexedProbe<ProbeInfo>[] = probesOrIndexed.length > 0 && 'probe' in probesOrIndexed[0]
+    ? probesOrIndexed as readonly IndexedProbe<ProbeInfo>[]
+    : (probesOrIndexed as readonly ProbeInfo[]).map((probe, originalIndex) => ({ probe, originalIndex }))
 
-  probes.forEach((probe, probeIndex) => {
-    const palette = EYE_CHART_PROBE_PALETTES[probeIndex % EYE_CHART_PROBE_PALETTES.length]
-    PROFILE_DEPTH_SERIES.forEach((depth, depthIndex) => {
+  indexedProbes.forEach(({ probe, originalIndex }) => {
+    const palette = EYE_CHART_PROBE_PALETTES[originalIndex % EYE_CHART_PROBE_PALETTES.length]
+    EYE_CHART_DEPTH_SERIES.forEach((depth, depthIndex) => {
       const data = buildProbeSeriesData(visibleHistory, probe.id, depth.sensorType, unit, {
         saved: false,
         recentCutoff,
@@ -104,8 +170,8 @@ export function buildEyeChartSeriesEntries(
         probeName: probe.name,
         sensorKey: depth.key,
         color: palette[depthIndex % palette.length],
-        width: depth.key === 'core' ? 2.4 : depth.key === 'amb' ? 1.8 : 1.5,
-        dashed: depth.key === 'amb',
+        width: depth.key === 'core' ? 2.5 : 1.5,
+        dashed: depth.key === 's3',
         data,
       })
     })

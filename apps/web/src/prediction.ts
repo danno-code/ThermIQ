@@ -821,6 +821,7 @@ function fitTwoNodeParams(
   gridTimes: number[],
   coreSmooth: (number | null)[],
   shellSmooth: (number | null)[],
+  ambientSmooth: (number | null)[],
   ambientSS: number,
   stepMin: number,
   decayMs: number,
@@ -914,7 +915,11 @@ function fitTwoNodeParams(
       const sCurr = shellSmooth[i]
       const sNext = shellSmooth[i + 1]
       if (sPrev === null || sCurr === null || sNext === null) continue
-      const gap = teff - sCurr
+      const aCurr = ambientSmooth[i]
+      const teffI = aCurr !== null
+        ? Math.min(aCurr, teff + profile.wetCeilingSlope * (aCurr - ambientSS))
+        : teff
+      const gap = teffI - sCurr
       if (gap <= 0.5) continue
       const dTs = (sNext - sPrev) / (2 * stepMin)
       const w = Math.exp(-(endTs - gridTimes[i]) / decayMs)
@@ -932,8 +937,12 @@ function fitTwoNodeParams(
       const sCurr = shellSmooth[i]
       const sNext = shellSmooth[i + 1]
       if (sPrev === null || sCurr === null || sNext === null) continue
+      const aCurr = ambientSmooth[i]
+      const teffI = aCurr !== null
+        ? Math.min(aCurr, teff + profile.wetCeilingSlope * (aCurr - ambientSS))
+        : teff
       const dTs = (sNext - sPrev) / (2 * stepMin)
-      const pred = k * (teff - sCurr)
+      const pred = k * (teffI - sCurr)
       const w = Math.exp(-(endTs - gridTimes[i]) / decayMs)
       residSum += w * (dTs - pred) ** 2
       wTotal += w
@@ -1874,7 +1883,7 @@ export function predictProbe(
       return { ...baseWithThickness, submergedShaftCount: submergedIndices.length, state: 'stalled' }
     }
     const twoNode = fitTwoNodeParams(
-      gridTimes, coreSmooth, shellSmooth, ambient.steadyStateC,
+      gridTimes, coreSmooth, shellSmooth, ambientSmooth, ambient.steadyStateC,
       stepMin, decayMs, initialMinCoreC, coreRiseC, profile, knownPriors?.twoNode ?? null,
     )
     if (twoNode !== null) {

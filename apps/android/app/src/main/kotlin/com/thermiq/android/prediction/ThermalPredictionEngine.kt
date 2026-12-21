@@ -702,6 +702,7 @@ private fun fitTwoNodeParams(
     gridTimes: List<Long>,
     coreSmooth: List<Double?>,
     shellSmooth: List<Double?>,
+    ambientSmooth: List<Double?>,
     ambientSS: Double,
     stepMin: Double,
     decayMs: Double,
@@ -789,7 +790,13 @@ private fun fitTwoNodeParams(
             val sPrev = shellSmooth[i - 1] ?: continue
             val sCurr = shellSmooth[i] ?: continue
             val sNext = shellSmooth[i + 1] ?: continue
-            val gap = teff - sCurr
+            val aCurr = ambientSmooth[i]
+            val teffI = if (aCurr != null) {
+                min(aCurr, teff + profile.wetCeilingSlope * (aCurr - ambientSS))
+            } else {
+                teff
+            }
+            val gap = teffI - sCurr
             if (gap <= 0.5) continue
             val dTs = (sNext - sPrev) / (2.0 * stepMin)
             val w = exp(-(endTs - gridTimes[i]).toDouble() / decayMs)
@@ -806,8 +813,14 @@ private fun fitTwoNodeParams(
             val sPrev = shellSmooth[i - 1] ?: continue
             val sCurr = shellSmooth[i] ?: continue
             val sNext = shellSmooth[i + 1] ?: continue
+            val aCurr = ambientSmooth[i]
+            val teffI = if (aCurr != null) {
+                min(aCurr, teff + profile.wetCeilingSlope * (aCurr - ambientSS))
+            } else {
+                teff
+            }
             val dTs = (sNext - sPrev) / (2.0 * stepMin)
-            val pred = k * (teff - sCurr)
+            val pred = k * (teffI - sCurr)
             val w = exp(-(endTs - gridTimes[i]).toDouble() / decayMs)
             val err = dTs - pred
             residSum += w * err * err
@@ -1204,6 +1217,7 @@ fun predictProbe(
             gridTimes = gridTimes,
             coreSmooth = coreSmooth,
             shellSmooth = shellSmooth,
+            ambientSmooth = ambientSmooth,
             ambientSS = steadyAmb,
             stepMin = stepMin,
             decayMs = decayMs,

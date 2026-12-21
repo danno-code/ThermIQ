@@ -23,8 +23,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
+import com.thermiq.android.alerts.CookAlertEvent
+import com.thermiq.android.alerts.CookAlertKind
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -86,6 +90,9 @@ fun DashboardScreen(
     onChartChannelChange: (ChartChannel) -> Unit,
     onEnableEyeChartModesChange: (Boolean) -> Unit,
     onPlotEyeChartChange: (Boolean) -> Unit,
+    onActiveCookOnlyChange: (Boolean) -> Unit,
+    onAlertsEnabledChange: (Boolean) -> Unit,
+    onDismissAlert: (String) -> Unit,
     onEnsureShaftHistory: (Int) -> Unit,
     onStartAllOnHeat: () -> Unit,
     onReconnect: () -> Unit,
@@ -134,7 +141,9 @@ fun DashboardScreen(
             item {
                 TopBar(
                     unit = state.endpointConfig.unit,
+                    alertsEnabled = state.alertsEnabled,
                     onUnitChange = onUnitChange,
+                    onToggleAlerts = { onAlertsEnabledChange(!state.alertsEnabled) },
                     onOpenSettings = { showSettings = true },
                 )
             }
@@ -145,6 +154,20 @@ fun DashboardScreen(
                     onReconnect = onReconnect,
                     onOpenSettings = { showSettings = true },
                 )
+            }
+
+            // In-app cook alerts (mirrored from foreground prediction and SSE background service)
+            if (state.activeAlerts.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.activeAlerts.forEach { evt ->
+                            CookAlertBannerCard(
+                                event = evt,
+                                onDismiss = { onDismissAlert(evt.id) },
+                            )
+                        }
+                    }
+                }
             }
 
             // Read-only external boundary banner
@@ -330,12 +353,14 @@ fun DashboardScreen(
                         readOnly = state.isReadOnly,
                         enableEyeChartModes = state.enableEyeChartModes,
                         plotEyeChart = state.plotEyeChart,
+                        activeCookOnly = state.activeCookOnly,
                         predictionFit = state.predictionFit,
                         actionBusy = state.isActionBusy,
                         onModeChange = onChartModeChange,
                         onWindowChange = onChartWindowChange,
                         onChannelChange = onChartChannelChange,
                         onPlotEyeChartChange = onPlotEyeChartChange,
+                        onActiveCookOnlyChange = onActiveCookOnlyChange,
                         onStartAllOnHeat = onStartAllOnHeat,
                     )
                 }
@@ -369,6 +394,7 @@ fun DashboardScreen(
             onDismiss = { showSettings = false },
             onDebugModeChange = onDebugModeChange,
             onEnableEyeChartModesChange = onEnableEyeChartModesChange,
+            onAlertsEnabledChange = onAlertsEnabledChange,
             onSave = { internalText, externalText ->
                 showSettings = false
                 onSaveEndpoints(internalText, externalText)
@@ -425,7 +451,9 @@ fun DashboardScreen(
 @Composable
 private fun TopBar(
     unit: TemperatureUnit,
+    alertsEnabled: Boolean,
     onUnitChange: (TemperatureUnit) -> Unit,
+    onToggleAlerts: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     Row(
@@ -449,6 +477,17 @@ private fun TopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            IconButton(
+                onClick = onToggleAlerts,
+                modifier = Modifier.size(38.dp),
+            ) {
+                Icon(
+                    imageVector = if (alertsEnabled) Icons.Outlined.NotificationsActive else Icons.Outlined.NotificationsOff,
+                    contentDescription = if (alertsEnabled) "Cook alerts enabled" else "Cook alerts muted",
+                    tint = if (alertsEnabled) ThermIqColors.Teal else ThermIqColors.TextMuted,
+                )
+            }
+
             Row(
                 modifier = Modifier
                     .border(1.dp, ThermIqColors.Border, RoundedCornerShape(9.dp))
@@ -486,6 +525,47 @@ private fun TopBar(
                     contentDescription = "Server settings",
                     tint = ThermIqColors.TextSecondary,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CookAlertBannerCard(
+    event: CookAlertEvent,
+    onDismiss: () -> Unit,
+) {
+    val (bg, border, textColor) = when (event.kind) {
+        CookAlertKind.TARGET_REACHED -> Triple(ThermIqColors.TealContainer, ThermIqColors.TealBorder, ThermIqColors.TealText)
+        CookAlertKind.HEADS_UP -> Triple(ThermIqColors.AmberBg, ThermIqColors.AmberBorder, ThermIqColors.AmberText)
+        CookAlertKind.PROBE_OFFLINE -> Triple(ThermIqColors.ErrorBg, ThermIqColors.ErrorBorder, ThermIqColors.ErrorText)
+    }
+    Surface(
+        color = bg,
+        border = BorderStroke(1.dp, border),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = event.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = textColor,
+                )
+                Text(
+                    text = event.body,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = textColor.copy(alpha = 0.9f),
+                )
+            }
+            TextButton(onClick = onDismiss) {
+                Text("Dismiss", color = textColor)
             }
         }
     }

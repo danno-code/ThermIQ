@@ -86,8 +86,8 @@ function tenderMeatFactor(coreTempC: number): number {
 }
 
 function poultryFactor(coreTempC: number): number {
-  // Poultry breast/thigh protein denaturation and water expulsion (~58–74°C).
-  return linearTaper(coreTempC, 58, 74, 0.86)
+  // Poultry breast/thigh protein denaturation and water expulsion (~58–75°C); empirically ~8% taper.
+  return linearTaper(coreTempC, 58, 75, 0.92)
 }
 
 function bbqStallCollagenFactor(coreTempC: number): number {
@@ -161,19 +161,19 @@ export const FOOD_PROFILES: readonly FoodProfile[] = [
     id: 'chicken_breast',
     label: 'Chicken Breast / Thigh',
     category: 'Poultry',
-    calibrationStatus: 'literature_starter',
+    calibrationStatus: 'calibrated',
     defaultTargetC: 73.89, // 165.0°F (USDA poultry safety standard)
     thermalDiffusivityMm2PerMin: 7.4, // ~1.23 x 10^-7 m^2/s
     geometryShape: 'slab',
-    minSpanMs: 90 * 1000,
+    minSpanMs: 2 * 60 * 1000,
     warmupMaxMs: 6 * 60 * 1000,
-    warmupMinCoreRiseC: 1.0,
-    decayBoundsMs: [2.5 * 60 * 1000, 5 * 60 * 1000],
+    warmupMinCoreRiseC: 2.0,
+    decayBoundsMs: [2 * 60 * 1000, 4.5 * 60 * 1000],
     maxSubmergedRatio: 0.7,
-    wetCeilingBaseC: 95,
-    wetCeilingSlope: 0.08,
-    betaPrior: { value: 0.115, weight: 350 },
-    kShellPrior: { value: 0.068, weight: 350 },
+    wetCeilingBaseC: 101,
+    wetCeilingSlope: 0.095,
+    betaPrior: { value: 0.18, weight: 900 },
+    kShellPrior: { value: 0.056, weight: 28_000 },
     phaseFactor: poultryFactor,
   },
   {

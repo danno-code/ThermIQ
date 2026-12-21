@@ -3,6 +3,8 @@ package com.thermiq.android.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.thermiq.android.alerts.CookAlertCoordinator
+import com.thermiq.android.alerts.CookAlertEvent
 import com.thermiq.android.data.EndpointConfig
 import com.thermiq.android.data.EndpointSettingsRepository
 import com.thermiq.android.model.ChartMode
@@ -84,6 +86,7 @@ data class DashboardUiState(
     val latestAttempts: List<CandidateAttempt> = emptyList(),
     val actionFeedback: String? = null,
     val isActionBusy: Boolean = false,
+    val activeAlerts: List<CookAlertEvent> = emptyList(),
 ) {
     val connectedServer: ConnectedServer?
         get() = (connectionState as? ConnectionUiState.Connected)?.server
@@ -114,6 +117,12 @@ data class DashboardUiState(
 
     val effectiveChartMode: ChartMode
         get() = if (plotEyeChart) ChartMode.SCROLLING else endpointConfig.chartMode
+
+    val activeCookOnly: Boolean
+        get() = endpointConfig.activeCookOnly
+
+    val alertsEnabled: Boolean
+        get() = endpointConfig.alertsEnabled
 }
 
 class ThermIqViewModel(
@@ -134,6 +143,7 @@ class ThermIqViewModel(
 
     private var monitorJob: Job? = null
     private var historyFetchJob: Job? = null
+    private var isForegroundActive: Boolean = true
     private var consecutiveFailures = 0
     private var pollCounter = 0
     private var lastUpgradeProbeElapsedMs = 0L
@@ -145,8 +155,43 @@ class ThermIqViewModel(
     private var requestedPopoverShaftSeconds: Int = 0
 
     init {
+        viewModelScope.launch {
+            CookAlertCoordinator.events.collect { evt ->
+                _uiState.update { state ->
+                    if (!state.alertsEnabled) {
+                        state
+                    } else {
+                        val merged = (listOf(evt) + state.activeAlerts.filterNot { it.id == evt.id }).take(6)
+                        state.copy(activeAlerts = merged)
+                    }
+                }
+            }
+        }
         if (autoStart) {
             startMonitoring()
+        }
+    }
+
+    /**
+     * Pauses high-frequency 2s UI telemetry polling while the screen is off / app is backgrounded
+     * to save battery. Active-cook push alerts remain active via [com.thermiq.android.alerts.CookAlertService].
+     */
+    fun setForegroundActive(active: Boolean) {
+        if (isForegroundActive == active && (active == (monitorJob?.isActive == true))) return
+        isForegroundActive = active
+        if (active) {
+            val latestConfig = settingsRepository.load()
+            if (latestConfig.alertsEnabled != _uiState.value.endpointConfig.alertsEnabled) {
+                _uiState.update { it.copy(endpointConfig = it.endpointConfig.copy(alertsEnabled = latestConfig.alertsEnabled)) }
+            }
+            if (monitorJob?.isActive != true) {
+                startMonitoring()
+            }
+        } else {
+            monitorJob?.cancel()
+            monitorJob = null
+            historyFetchJob?.cancel()
+            historyFetchJob = null
         }
     }
 
@@ -265,6 +310,32 @@ class ThermIqViewModel(
         }
     }
 
+    fun setActiveCookOnly(enabled: Boolean) {
+        val updated = _uiState.value.endpointConfig.copy(activeCookOnly = enabled)
+        settingsRepository.save(updated)
+        _uiState.update { it.copy(endpointConfig = updated) }
+    }
+
+    fun setAlertsEnabled(enabled: Boolean) {
+        val updated = _uiState.value.endpointConfig.copy(alertsEnabled = enabled)
+        settingsRepository.save(updated)
+        if (enabled) {
+            CookAlertCoordinator.reset()
+        }
+        _uiState.update {
+            it.copy(
+                endpointConfig = updated,
+                activeAlerts = if (enabled) it.activeAlerts else emptyList(),
+            )
+        }
+    }
+
+    fun dismissAlert(alertId: String) {
+        _uiState.update { state ->
+            state.copy(activeAlerts = state.activeAlerts.filterNot { it.id == alertId })
+        }
+    }
+
     fun requestShaftHistoryWindow(windowSeconds: Int) {
         val clamped = windowSeconds.coerceIn(60, 86_400)
         if (clamped > requestedPopoverShaftSeconds) {
@@ -317,6 +388,8 @@ class ThermIqViewModel(
             chartWindowId = current.chartWindowId,
             enableEyeChartModes = current.enableEyeChartModes,
             plotEyeChart = current.plotEyeChart,
+            activeCookOnly = current.activeCookOnly,
+            alertsEnabled = current.alertsEnabled,
         )
         settingsRepository.save(defaults)
         resetHistoryFetchTracking()
@@ -649,6 +722,13 @@ class ThermIqViewModel(
             it.copy(
                 predictionFit = nextFit,
                 predictionsByProbe = predictions.associateBy { pred -> pred.probeId },
+            )
+        }
+        if (state.alertsEnabled) {
+            CookAlertCoordinator.evaluatePredictions(
+                predictions = predictions,
+                nowMs = nowMs,
+                unit = state.endpointConfig.unit,
             )
         }
     }

@@ -1204,3 +1204,69 @@ test('detectShaftExposure warns immediately when internal shaft sensors sit in c
   )
   assert.equal(restingCheck, null)
 })
+
+test('calibrated chicken_breast profile accurately tracks cold-core ambient-ramp cook', () => {
+  const startMs = Date.UTC(2026, 11, 20, 18, 0, 0)
+  const targetC = 76.67
+  const chicken = getFoodProfile('chicken_breast')
+  assert.equal(chicken.calibrationStatus, 'calibrated')
+
+  // Simulate a 2-node chicken breast starting at 6.5°C with probe/oven ambient ramping 25°C -> 165°C.
+  const truth = simulateTwoNodeCook({
+    startMs,
+    durationMin: 60,
+    stepSec: 10,
+    core0: 6.5,
+    shell0: 10.0,
+    ambientFn: (min) => {
+      const rawAmb = 165 - (165 - 25) * Math.exp(-min / 2.2)
+      return Math.min(rawAmb, 101 + 0.095 * Math.max(0, rawAmb - 101))
+    },
+    alphaExt: 0.056,
+    alphaInt: 0.025,
+    betaInt: 0.18,
+    exposeOuterShaft: false,
+  })
+  // Override reported ambient readings to reflect true ramping cooker air temperature.
+  const cookSnaps = truth.snapshots.map((snap, idx) => {
+    const min = (idx * 10) / 60
+    const ovenAmb = Number((165 - (165 - 25) * Math.exp(-min / 2.2)).toFixed(2))
+    return {
+      ...snap,
+      readings: snap.readings.map((r) => (
+        r.sensor_type === 'ambient' ? { ...r, temperature_c: ovenAmb } : r
+      )),
+    }
+  })
+
+  const crossSnap = cookSnaps.find((s) => (
+    (s.readings.find((r) => r.sensor_type === 'food_core')?.temperature_c ?? 0) >= targetC
+  ))
+  assert.ok(crossSnap, 'synthetic chicken cook should reach target')
+  const trueCrossMs = Date.parse(crossSnap.observed_at)
+
+  const fitTimeMs = startMs + 15 * 60_000
+  const observed = cookSnaps.filter((s) => Date.parse(s.observed_at) <= fitTimeMs)
+  const pred = predictProbe(
+    observed,
+    {
+      id: 'p1',
+      name: 'Chicken Breast',
+      food_type: 'chicken_breast',
+      target_temp_c: targetC,
+      target_ambient_c: 190.56,
+      prediction_started_at: new Date(startMs).toISOString(),
+    },
+    fitTimeMs,
+  )
+
+  assert.equal(pred.state, 'estimated')
+  assert.equal(pred.model, 'two_node')
+  assert.ok(pred.remainingMs !== null)
+  const trueRemainingMin = (trueCrossMs - fitTimeMs) / 60_000
+  const predRemainingMin = pred.remainingMs / 60_000
+  assert.ok(
+    Math.abs(predRemainingMin - trueRemainingMin) <= 3.5,
+    `predicted remaining (${predRemainingMin.toFixed(1)}m) should be within 3.5m of true (${trueRemainingMin.toFixed(1)}m)`,
+  )
+})

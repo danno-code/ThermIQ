@@ -235,4 +235,70 @@ class ThermalPredictionEngineTest {
             readings = readings,
         )
     }
+
+    @Test
+    fun chickenBreastCalibratedProfileTracksAmbientRampCook() {
+        val startMs = 1_766_275_200_000L
+        val targetC = 76.67
+        val snaps = ArrayList<TelemetrySnapshot>()
+        var tc = 6.5
+        var ts = 10.0
+        val dtMin = 10.0 / 60.0
+        var trueCrossMs: Long? = null
+
+        for (step in 0..360) {
+            val min = step * dtMin
+            val tMs = startMs + step * 10_000L
+            val ovenAmb = 165.0 - (165.0 - 25.0) * exp(-min / 2.2)
+            val effAmb = minOf(ovenAmb, 101.0 + 0.095 * maxOf(0.0, ovenAmb - 101.0))
+            if (trueCrossMs == null && tc >= targetC) trueCrossMs = tMs
+            snaps.add(
+                snap(
+                    epochMs = tMs,
+                    coreC = tc,
+                    ambientC = ovenAmb,
+                    shaftTemps = listOf(
+                        tc + 0.2 * (ts - tc),
+                        tc + 0.5 * (ts - tc),
+                        ts,
+                        ts + 0.1 * (effAmb - ts),
+                    ),
+                ),
+            )
+            val k1c = 0.18 * (ts - tc)
+            val k1s = 0.056 * (effAmb - ts) - 0.025 * (ts - tc)
+            val tcMid = tc + 0.5 * dtMin * k1c
+            val tsMid = ts + 0.5 * dtMin * k1s
+            val ovenMid = 165.0 - (165.0 - 25.0) * exp(-(min + 0.5 * dtMin) / 2.2)
+            val effMid = minOf(ovenMid, 101.0 + 0.095 * maxOf(0.0, ovenMid - 101.0))
+            tc += dtMin * (0.18 * (tsMid - tcMid))
+            ts += dtMin * (0.056 * (effMid - tsMid) - 0.025 * (tsMid - tcMid))
+        }
+
+        assertNotNull(trueCrossMs)
+        val fitMs = startMs + 15L * 60_000L
+        val observed = snaps.filter { Instant.parse(it.observed_at).toEpochMilli() <= fitMs }
+        val pred = predictProbe(
+            snapshots = observed,
+            probe = ProbeInfo(
+                id = "p1",
+                name = "Chicken Breast",
+                food_type = "chicken_breast",
+                target_temp_c = targetC,
+                target_ambient_c = 190.56,
+                prediction_started_at = Instant.ofEpochMilli(startMs).toString(),
+            ),
+            fitTimeMs = fitMs,
+        )
+
+        assertEquals(ProbePredictionStatus.ESTIMATED, pred.state)
+        assertEquals(ProbePredictionModel.TWO_NODE, pred.model)
+        assertNotNull(pred.remainingMs)
+        val trueRemMin = (trueCrossMs!! - fitMs) / 60_000.0
+        val predRemMin = pred.remainingMs!! / 60_000.0
+        assertTrue(
+            "expected remaining within 3.5m of $trueRemMin, got $predRemMin",
+            kotlin.math.abs(predRemMin - trueRemMin) <= 3.5,
+        )
+    }
 }

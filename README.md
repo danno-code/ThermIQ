@@ -226,3 +226,21 @@ JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" ./gradle
 Endpoints can also be edited at runtime from the app's **Server connection**
 settings sheet (including a shortcut to add the Android emulator host
 `10.0.2.2:8080`).
+
+### Push notifications & chart modes
+
+- **Active-cook SSE alert stream (`GET /api/v1/alerts/stream`):** Exposed on
+  both the internal (`:8080`) and read-only external (`:8081`) listeners to push
+  `heads_up`, `target_reached`, and `probe_offline` transitions over
+  Server-Sent Events without buffering.
+- **Screen-off battery savings (Android):** High-frequency 2-second telemetry
+  polling pauses automatically when the screen turns off or the app enters the
+  background. While cook alerts are enabled and at least one probe is marked
+  **On heat**, a lightweight foreground service keeps a single SSE stream open
+  for heads-up, target-reached, and offline system notifications and stops
+  automatically once no probes remain On heat.
+- **Rolling & eye-chart controls (Web & Android):** Live charts default to
+  **Scrolling** mode (alongside **Prediction** mode; saved cook replays keep
+  their absolute timeline axis). **Active cook only** hides idle probes when at
+  least one probe is On heat, and **Eye chart** mode excludes ambient lines from
+  the Y axis while displaying numeric ambient readouts above the chart.

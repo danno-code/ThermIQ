@@ -46,6 +46,7 @@ fun ConnectionSettingsSheet(
     onDismiss: () -> Unit,
     onDebugModeChange: (Boolean) -> Unit,
     onEnableEyeChartModesChange: (Boolean) -> Unit,
+    onAlertsEnabledChange: (Boolean) -> Unit,
     onSave: (internalHostsText: String, externalUrl: String) -> Unit,
     onResetDefaults: () -> Unit,
 ) {
@@ -67,6 +68,34 @@ fun ConnectionSettingsSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ThermIqColors.Background, RoundedCornerShape(10.dp))
+                    .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Cook notifications",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ThermIqColors.TextPrimary,
+                    )
+                    Text(
+                        text = "Keep a lightweight push alert link to your server while food is on heat so done alerts fire with screen off",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ThermIqColors.TextSecondary,
+                    )
+                }
+                Switch(
+                    checked = config.alertsEnabled,
+                    onCheckedChange = onAlertsEnabledChange,
+                )
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

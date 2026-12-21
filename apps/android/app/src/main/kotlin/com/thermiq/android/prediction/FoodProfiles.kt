@@ -49,7 +49,7 @@ private fun tenderMeatFactor(coreTempC: Double): Double =
     linearTaper(coreTempC, 52.0, 68.0, 0.88)
 
 private fun poultryFactor(coreTempC: Double): Double =
-    linearTaper(coreTempC, 58.0, 74.0, 0.86)
+    linearTaper(coreTempC, 58.0, 75.0, 0.92)
 
 private fun bbqStallCollagenFactor(coreTempC: Double): Double {
     if (coreTempC <= 63.0) return 1.0
@@ -115,15 +115,15 @@ val FOOD_THERMAL_PROFILES: List<FoodThermalProfile> = listOf(
         defaultTargetC = 73.89,
         thermalDiffusivityMm2PerMin = 7.4,
         geometryShape = FoodGeometryShape.SLAB,
-        minSpanMs = 90_000L,
+        minSpanMs = 2L * 60_000L,
         warmupMaxMs = 6L * 60_000L,
-        warmupMinCoreRiseC = 1.0,
-        decayBoundsMs = 150_000L to (5L * 60_000L),
+        warmupMinCoreRiseC = 2.0,
+        decayBoundsMs = (2L * 60_000L) to 270_000L,
         maxSubmergedRatio = 0.7,
-        wetCeilingBaseC = 95.0,
-        wetCeilingSlope = 0.08,
-        betaPrior = RatePrior(0.115, 350.0),
-        kShellPrior = RatePrior(0.068, 350.0),
+        wetCeilingBaseC = 101.0,
+        wetCeilingSlope = 0.095,
+        betaPrior = RatePrior(0.18, 900.0),
+        kShellPrior = RatePrior(0.056, 28_000.0),
         phaseFactor = ::poultryFactor,
     ),
     FoodThermalProfile(

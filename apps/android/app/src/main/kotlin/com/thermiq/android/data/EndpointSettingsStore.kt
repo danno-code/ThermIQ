@@ -17,6 +17,8 @@ data class EndpointConfig(
     val chartWindowId: String = DEFAULT_HISTORY_WINDOW_ID,
     val enableEyeChartModes: Boolean = false,
     val plotEyeChart: Boolean = false,
+    val activeCookOnly: Boolean = true,
+    val alertsEnabled: Boolean = true,
 )
 
 interface EndpointSettingsRepository {
@@ -55,6 +57,8 @@ class SharedPreferencesEndpointStore(
         chartWindowId = DEFAULT_HISTORY_WINDOW_ID,
         enableEyeChartModes = false,
         plotEyeChart = false,
+        activeCookOnly = true,
+        alertsEnabled = true,
     )
 
     override fun load(): EndpointConfig {
@@ -68,6 +72,8 @@ class SharedPreferencesEndpointStore(
         val chartWindowId = findHistoryWindow(prefs.getString(KEY_CHART_WINDOW_ID, null)).id
         val enableEyeChartModes = prefs.getBoolean(KEY_ENABLE_EYE_CHART_MODES, false)
         val plotEyeChart = enableEyeChartModes && prefs.getBoolean(KEY_PLOT_EYE_CHART, false)
+        val activeCookOnly = prefs.getBoolean(KEY_ACTIVE_COOK_ONLY, true)
+        val alertsEnabled = prefs.getBoolean(KEY_ALERTS_ENABLED, true)
 
         val unit = when (storedUnit) {
             TemperatureUnit.C.name -> TemperatureUnit.C
@@ -84,6 +90,8 @@ class SharedPreferencesEndpointStore(
             chartWindowId = chartWindowId,
             enableEyeChartModes = enableEyeChartModes,
             plotEyeChart = plotEyeChart,
+            activeCookOnly = activeCookOnly,
+            alertsEnabled = alertsEnabled,
         )
     }
 
@@ -98,6 +106,8 @@ class SharedPreferencesEndpointStore(
             .putString(KEY_CHART_WINDOW_ID, config.chartWindowId)
             .putBoolean(KEY_ENABLE_EYE_CHART_MODES, config.enableEyeChartModes)
             .putBoolean(KEY_PLOT_EYE_CHART, config.enableEyeChartModes && config.plotEyeChart)
+            .putBoolean(KEY_ACTIVE_COOK_ONLY, config.activeCookOnly)
+            .putBoolean(KEY_ALERTS_ENABLED, config.alertsEnabled)
             .apply()
     }
 
@@ -112,5 +122,7 @@ class SharedPreferencesEndpointStore(
         private const val KEY_CHART_WINDOW_ID = "chart_window_id"
         private const val KEY_ENABLE_EYE_CHART_MODES = "enable_eye_chart_modes"
         private const val KEY_PLOT_EYE_CHART = "plot_eye_chart"
+        private const val KEY_ACTIVE_COOK_ONLY = "active_cook_only"
+        private const val KEY_ALERTS_ENABLED = "alerts_enabled"
     }
 }

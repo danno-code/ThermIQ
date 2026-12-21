@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  buildEyeChartSeriesEntries, filterOnHeatProbesWithIndex, isProbeOnHeat, resolveEyeChartMode,
+  buildEyeChartSeriesEntries, buildProbeAmbientReadouts, filterOnHeatProbesWithIndex,
+  isProbeOnHeat, resolveDisplayedProbesWithIndex, resolveEyeChartMode,
 } from './probeOverlay.ts'
 import type { Snapshot } from './telemetry.ts'
 
@@ -31,11 +32,11 @@ function sampleSnapshot(observedAt: string, includeShaft4: boolean): Snapshot {
 
 test('resolveEyeChartMode forces scrolling mode when eye chart is active', () => {
   assert.equal(resolveEyeChartMode('prediction', true), 'scroll')
-  assert.equal(resolveEyeChartMode('standard', true), 'scroll')
+  assert.equal(resolveEyeChartMode('scroll', true), 'scroll')
   assert.equal(resolveEyeChartMode('prediction', false), 'prediction')
 })
 
-test('buildEyeChartSeriesEntries groups colors per probe, dashes ambient, and omits empty sensors', () => {
+test('buildEyeChartSeriesEntries excludes ambient, dashes S4, groups colors per probe, and omits empty sensors', () => {
   const history: Snapshot[] = [
     sampleSnapshot('2026-12-20T20:00:00Z', true),
     {
@@ -51,8 +52,8 @@ test('buildEyeChartSeriesEntries groups colors per probe, dashes ambient, and om
   ]
 
   const entries = buildEyeChartSeriesEntries(history, history[0].probes, 'C')
-  // Probe A has 6 channels (Core, S1-S4, Amb); Probe B has 2 non-empty channels (Core, Amb)
-  assert.equal(entries.length, 8)
+  // Probe A has 5 channels (Core, S1-S4; Ambient excluded); Probe B has 1 non-empty channel (Core)
+  assert.equal(entries.length, 6)
   assert.deepEqual(
     entries.map((entry) => entry.id),
     [
@@ -61,23 +62,30 @@ test('buildEyeChartSeriesEntries groups colors per probe, dashes ambient, and om
       'probe-a:s1',
       'probe-a:s2',
       'probe-a:s3',
-      'probe-a:amb',
       'probe-b:core',
-      'probe-b:amb',
     ],
   )
 
-  const ambA = entries.find((e) => e.id === 'probe-a:amb')!
+  const s4A = entries.find((e) => e.id === 'probe-a:s3')!
   const coreA = entries.find((e) => e.id === 'probe-a:core')!
   const coreB = entries.find((e) => e.id === 'probe-b:core')!
-  assert.equal(ambA.dashed, true)
+  assert.equal(s4A.dashed, true)
   assert.equal(coreA.dashed, false)
   assert.notEqual(coreA.color, coreB.color)
-  // Missing sample inserted a null break in probe-a:core
   assert.equal(coreA.data.some(([, value]) => value === null), true)
+
+  // Filtered indexed probe retains original palette index color
+  const onlyB = buildEyeChartSeriesEntries(history, [{ probe: history[0].probes[1], originalIndex: 1 }], 'C')
+  assert.equal(onlyB.length, 1)
+  assert.equal(onlyB[0].color, coreB.color)
+
+  // Numeric ambient readouts still report latest ambient temperature per probe
+  const readouts = buildProbeAmbientReadouts(history, [{ probe: history[0].probes[0], originalIndex: 0 }, { probe: history[0].probes[1], originalIndex: 1 }], 'F')
+  assert.equal(readouts[0].tempText, '266.0°F')
+  assert.equal(readouts[1].tempText, '262.4°F')
 })
 
-test('filterOnHeatProbesWithIndex excludes idle probes and preserves original palette index', () => {
+test('filterOnHeatProbesWithIndex and resolveDisplayedProbesWithIndex handle activeCookOnly fallback cleanly', () => {
   const probes = [
     { id: 'p1', prediction_started_at: null },
     { id: 'p2', prediction_started_at: '2026-12-20T20:00:00Z' },
@@ -94,4 +102,20 @@ test('filterOnHeatProbesWithIndex excludes idle probes and preserves original pa
       { probe: probes[3], originalIndex: 3 },
     ],
   )
+
+  const filtered = resolveDisplayedProbesWithIndex(probes, true, false)
+  assert.equal(filtered.fellBackToAll, false)
+  assert.deepEqual(filtered.items.map((x) => x.originalIndex), [1, 3])
+
+  const allIdle = [
+    { id: 'p1', prediction_started_at: null },
+    { id: 'p2', prediction_started_at: null },
+  ]
+  const fallback = resolveDisplayedProbesWithIndex(allIdle, true, false)
+  assert.equal(fallback.fellBackToAll, true)
+  assert.equal(fallback.items.length, 2)
+
+  const forcedEmpty = resolveDisplayedProbesWithIndex(allIdle, true, true)
+  assert.equal(forcedEmpty.fellBackToAll, false)
+  assert.equal(forcedEmpty.items.length, 0)
 })

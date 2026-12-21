@@ -151,3 +151,6 @@ dl .core { display: block; margin-bottom: 20px; }
 .probe-plot-close:hover { background: #263442; }
 .probe-plot-chart { height: clamp(260px, 48vh, 420px); }
 .prediction-empty { margin: 10px 0 0; padding: 10px 12px; border: 1px dashed #455462; border-radius: 8px; color: #b1bfcd; font-size: 0.9rem; }
+.eye-chart-ambient-bar { list-style: none; margin: 10px 0 0; padding: 8px 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; border: 1px solid #354656; border-radius: 8px; background: #141d26; font-size: 0.88rem; color: #d6e2ec; }
+.eye-chart-ambient-bar li { display: inline-flex; align-items: center; gap: 6px; }
+.eye-chart-legend-note { color: #8ea1b3; font-size: 0.8rem; margin-left: auto; }

@@ -1,8 +1,11 @@
 package com.thermiq.android.model
 
+import com.thermiq.android.ui.IndexedProbe
+import com.thermiq.android.ui.buildEyeChartAmbientReadouts
 import com.thermiq.android.ui.buildEyeChartLegendGroups
 import com.thermiq.android.ui.buildEyeChartPlotSeries
 import com.thermiq.android.ui.filterOnHeatProbesWithIndex
+import com.thermiq.android.ui.resolveDisplayedProbesWithIndex
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -137,19 +140,27 @@ class HistoryWindowTest {
             ),
         )
         val series = buildEyeChartPlotSeries(listOf(snapshot), probes, TemperatureUnit.C)
-        assertEquals(8, series.size)
+        assertEquals(6, series.size)
         assertEquals(
-            listOf("p1:core", "p1:s0", "p1:s1", "p1:s2", "p1:s3", "p1:amb", "p2:core", "p2:amb"),
+            listOf("p1:core", "p1:s0", "p1:s1", "p1:s2", "p1:s3", "p2:core"),
             series.map { it.id },
         )
-        assertTrue(series.first { it.id == "p1:amb" }.dashed)
+        assertTrue(series.first { it.id == "p1:s3" }.dashed)
         assertTrue(!series.first { it.id == "p1:core" }.dashed)
         assertTrue(series.first { it.id == "p1:core" }.color != series.first { it.id == "p2:core" }.color)
 
         val groups = buildEyeChartLegendGroups(probes, series)
         assertEquals(2, groups.size)
-        assertEquals("Core, S1, S2, S3, S4, Amb", groups[0].sensorSummary)
-        assertEquals("Core, Amb", groups[1].sensorSummary)
+        assertEquals("Core, S1, S2, S3, S4", groups[0].sensorSummary)
+        assertEquals("Core", groups[1].sensorSummary)
+
+        val readouts = buildEyeChartAmbientReadouts(
+            latestSnapshot = snapshot,
+            indexedProbes = listOf(IndexedProbe(0, probes[0]), IndexedProbe(1, probes[1])),
+            unit = TemperatureUnit.F,
+        )
+        assertEquals("257.0°F", readouts[0].tempText)
+        assertEquals("255.2°F", readouts[1].tempText)
     }
 
     @Test
@@ -163,6 +174,22 @@ class HistoryWindowTest {
         val filtered = filterOnHeatProbesWithIndex(probes)
         assertEquals(listOf(1, 3), filtered.map { it.originalIndex })
         assertEquals(listOf("p2", "p4"), filtered.map { it.probe.id })
+
+        val resolved = resolveDisplayedProbesWithIndex(probes, activeCookOnly = true, forceOnHeatOnly = false)
+        assertTrue(!resolved.fellBackToAll)
+        assertEquals(listOf(1, 3), resolved.items.map { it.originalIndex })
+
+        val allIdle = listOf(
+            ProbeInfo(id = "p1", name = "P1", prediction_started_at = null),
+            ProbeInfo(id = "p2", name = "P2", prediction_started_at = null),
+        )
+        val fallback = resolveDisplayedProbesWithIndex(allIdle, activeCookOnly = true, forceOnHeatOnly = false)
+        assertTrue(fallback.fellBackToAll)
+        assertEquals(2, fallback.items.size)
+
+        val forced = resolveDisplayedProbesWithIndex(allIdle, activeCookOnly = true, forceOnHeatOnly = true)
+        assertTrue(!forced.fellBackToAll)
+        assertEquals(0, forced.items.size)
     }
 
     private fun snap(

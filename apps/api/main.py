@@ -15,6 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.concurrency import run_in_threadpool
 
+from alerts import alerts_router
 from cook_reports import cook_reports_router
 from debug_log import RawTelemetryLogger, default_raw_log_path, parse_debug_flags
 from direct_ble import DirectBluetoothProvider
@@ -105,6 +106,7 @@ def create_app(
     app.include_router(equipment_router(equipment))
     app.include_router(probes_router(probes))
     app.include_router(cook_reports_router(sessions.path))
+    app.include_router(alerts_router(latest_snapshot))
     token = os.getenv("THERMIQ_RELAY_TOKEN", "").encode()
     store = None
     simulator = None

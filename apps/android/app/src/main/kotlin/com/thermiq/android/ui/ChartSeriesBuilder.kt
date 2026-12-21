@@ -27,9 +27,12 @@ val PROFILE_DEPTH_CURVES: List<ProfileDepthCurve> = listOf(
     ProfileDepthCurve("amb", "Ambient", "Amb", "ambient", null, Color(0xFF9FB0C0), 1.6f),
 )
 
+val EYE_CHART_DEPTH_CURVES: List<ProfileDepthCurve> =
+    PROFILE_DEPTH_CURVES.filter { it.key != "amb" }
+
 /**
- * Distinct hue family per probe (Core, Shaft 1–4, Ambient) so all sensors across
- * multiple probes remain distinguishable on the eye chart.
+ * Distinct hue family per probe (Core, Shaft 1–4) so all internal sensors across
+ * multiple probes remain distinguishable on the eye chart without ambient flattening the Y axis.
  */
 val EYE_CHART_PALETTES: List<List<Color>> = listOf(
     // Probe 1 — Teal / Cyan
@@ -98,6 +101,18 @@ data class IndexedProbe(
     val probe: ProbeInfo,
 )
 
+data class ProbeDisplayFilterResult(
+    val items: List<IndexedProbe>,
+    val fellBackToAll: Boolean,
+)
+
+data class EyeChartAmbientReadout(
+    val probeId: String,
+    val probeName: String,
+    val color: Color,
+    val tempText: String,
+)
+
 /**
  * Returns only probes currently marked "On heat" while preserving each probe's original
  * index in `probes` so chart line/dot colors stay consistent.
@@ -108,21 +123,78 @@ fun filterOnHeatProbesWithIndex(probes: List<ProbeInfo>): List<IndexedProbe> =
     }
 
 /**
- * Builds multi-sensor eye-chart series across every probe (`Food core` bold solid,
- * `Shaft 1–4` solid, `Ambient` dashed). Channels with zero valid points are omitted.
+ * Filters displayed probes according to `activeCookOnly` / `forceOnHeatOnly`:
+ * - `forceOnHeatOnly` (Prediction mode): returns only On-heat probes (may be empty).
+ * - `activeCookOnly` (Scrolling / Eye chart): hides idle probes when at least one is On heat;
+ *   if none are On heat yet, falls back to showing all probes so the chart isn't blank.
  */
+fun resolveDisplayedProbesWithIndex(
+    probes: List<ProbeInfo>,
+    activeCookOnly: Boolean,
+    forceOnHeatOnly: Boolean,
+): ProbeDisplayFilterResult {
+    val onHeat = filterOnHeatProbesWithIndex(probes)
+    if (forceOnHeatOnly) {
+        return ProbeDisplayFilterResult(items = onHeat, fellBackToAll = false)
+    }
+    if (activeCookOnly) {
+        if (onHeat.isNotEmpty()) {
+            return ProbeDisplayFilterResult(items = onHeat, fellBackToAll = false)
+        }
+        return ProbeDisplayFilterResult(
+            items = probes.mapIndexed { idx, probe -> IndexedProbe(idx, probe) },
+            fellBackToAll = probes.isNotEmpty(),
+        )
+    }
+    return ProbeDisplayFilterResult(
+        items = probes.mapIndexed { idx, probe -> IndexedProbe(idx, probe) },
+        fellBackToAll = false,
+    )
+}
+
+fun buildEyeChartAmbientReadouts(
+    latestSnapshot: TelemetrySnapshot?,
+    indexedProbes: List<IndexedProbe>,
+    unit: TemperatureUnit,
+): List<EyeChartAmbientReadout> =
+    indexedProbes.map { (originalIdx, probe) ->
+        val reading = latestSnapshot?.readings?.firstOrNull {
+            it.probe_id == probe.id && it.sensor_type == "ambient"
+        }
+        val tempC = reading?.takeIf {
+            it.quality == "valid" && it.temperature_c != null && it.temperature_c.isFinite()
+        }?.temperature_c
+        val tempText = if (tempC != null) {
+            val display = com.thermiq.android.model.celsiusToDisplayValue(tempC, unit)
+            String.format(java.util.Locale.US, "%.1f%s", display, unit.symbol)
+        } else {
+            "—"
+        }
+        EyeChartAmbientReadout(
+            probeId = probe.id,
+            probeName = probe.name,
+            color = EYE_CHART_PALETTES[originalIdx % EYE_CHART_PALETTES.size].first(),
+            tempText = tempText,
+        )
+    }
+
+/**
+ * Builds multi-sensor eye-chart series across the given probes (`Food core` bold solid,
+ * `Shaft 1–3` solid, `Shaft 4` dashed). Ambient is excluded so the Y axis zooms to food temps.
+ */
+@JvmName("buildEyeChartPlotSeriesIndexed")
 fun buildEyeChartPlotSeries(
     snapshots: List<TelemetrySnapshot>,
-    probes: List<ProbeInfo>,
+    indexedProbes: List<IndexedProbe>,
     unit: TemperatureUnit,
     recentCutoffMs: Long = 0L,
     stride: Int = 1,
     bucketSeconds: Int = 2,
 ): List<PlotSeries> {
     val result = mutableListOf<PlotSeries>()
-    probes.forEachIndexed { probeIdx, probe ->
-        val palette = EYE_CHART_PALETTES[probeIdx % EYE_CHART_PALETTES.size]
-        PROFILE_DEPTH_CURVES.forEachIndexed { depthIdx, depth ->
+    indexedProbes.forEach { (originalIdx, probe) ->
+        val palette = EYE_CHART_PALETTES[originalIdx % EYE_CHART_PALETTES.size]
+        EYE_CHART_DEPTH_CURVES.forEachIndexed { depthIdx, depth ->
             val points = buildProbeSeriesData(
                 snapshots = snapshots,
                 probeId = probe.id,
@@ -139,12 +211,8 @@ fun buildEyeChartPlotSeries(
                     id = "${probe.id}:${depth.key}",
                     label = "${probe.name} · ${depth.shortLabel}",
                     color = palette[depthIdx % palette.size],
-                    strokeDp = when (depth.key) {
-                        "core" -> 2.3f
-                        "amb" -> 1.8f
-                        else -> 1.4f
-                    },
-                    dashed = depth.key == "amb",
+                    strokeDp = if (depth.key == "core") 2.4f else 1.4f,
+                    dashed = depth.key == "s3",
                     points = points,
                     showInLegend = false,
                 ),
@@ -154,21 +222,46 @@ fun buildEyeChartPlotSeries(
     return result
 }
 
-fun buildEyeChartLegendGroups(
+fun buildEyeChartPlotSeries(
+    snapshots: List<TelemetrySnapshot>,
     probes: List<ProbeInfo>,
+    unit: TemperatureUnit,
+    recentCutoffMs: Long = 0L,
+    stride: Int = 1,
+    bucketSeconds: Int = 2,
+): List<PlotSeries> = buildEyeChartPlotSeries(
+    snapshots = snapshots,
+    indexedProbes = probes.mapIndexed { idx, probe -> IndexedProbe(idx, probe) },
+    unit = unit,
+    recentCutoffMs = recentCutoffMs,
+    stride = stride,
+    bucketSeconds = bucketSeconds,
+)
+
+@JvmName("buildEyeChartLegendGroupsIndexed")
+fun buildEyeChartLegendGroups(
+    indexedProbes: List<IndexedProbe>,
     series: List<PlotSeries>,
 ): List<EyeChartProbeLegendGroup> {
     val ids = series.map { it.id }.toSet()
-    return probes.mapIndexedNotNull { idx, probe ->
-        val labels = PROFILE_DEPTH_CURVES
+    return indexedProbes.mapNotNull { (originalIdx, probe) ->
+        val labels = EYE_CHART_DEPTH_CURVES
             .filter { "${probe.id}:${it.key}" in ids }
             .map { it.shortLabel }
-        if (labels.isEmpty()) return@mapIndexedNotNull null
+        if (labels.isEmpty()) return@mapNotNull null
         EyeChartProbeLegendGroup(
             probeId = probe.id,
             probeName = probe.name,
-            accentColor = EYE_CHART_PALETTES[idx % EYE_CHART_PALETTES.size].first(),
+            accentColor = EYE_CHART_PALETTES[originalIdx % EYE_CHART_PALETTES.size].first(),
             sensorSummary = labels.joinToString(", "),
         )
     }
 }
+
+fun buildEyeChartLegendGroups(
+    probes: List<ProbeInfo>,
+    series: List<PlotSeries>,
+): List<EyeChartProbeLegendGroup> = buildEyeChartLegendGroups(
+    indexedProbes = probes.mapIndexed { idx, probe -> IndexedProbe(idx, probe) },
+    series = series,
+)
