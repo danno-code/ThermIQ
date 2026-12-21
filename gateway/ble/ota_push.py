@@ -23,6 +23,7 @@ import urllib.request
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_ENV = "m5stack-atom-relay"
 DEFAULT_CONFIG_HPP = os.path.join(SCRIPT_DIR, "include", "relay_config.hpp")
+TRAVEL_CONFIG_HPP = os.path.join(SCRIPT_DIR, "include", "relay_travel_config.hpp")
 DEFAULT_PORT = 8032
 
 
@@ -65,7 +66,14 @@ def resolve_token(args: argparse.Namespace) -> str | None:
         val = os.environ.get(env_key, "").strip()
         if val:
             return val
-    return extract_token_from_config(args.config_header)
+    config_header = args.config_header
+    if config_header is None:
+        config_header = (
+            TRAVEL_CONFIG_HPP
+            if "travel" in (args.env or "").lower()
+            else DEFAULT_CONFIG_HPP
+        )
+    return extract_token_from_config(config_header)
 
 
 def get_status(host: str, port: int, token: str, timeout: float = 5.0):
@@ -202,8 +210,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument(
         "--config-header",
-        default=DEFAULT_CONFIG_HPP,
-        help="Path to local gitignored relay_config.hpp to auto-read token",
+        default=None,
+        help="Path to local gitignored relay config header to auto-read token (defaults by --env)",
     )
     ap.add_argument(
         "--status-only",

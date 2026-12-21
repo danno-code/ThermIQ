@@ -13,6 +13,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 
@@ -32,6 +33,7 @@ char s_otaRxBuf[1024];
 const char* s_otaToken = nullptr;
 char s_mdnsHost[48] = {0};
 httpd_handle_t s_server = nullptr;
+std::atomic<bool> s_otaActive{false};
 
 bool checkRequestAuth(httpd_req_t* req) {
     char authHeader[192] = {0};
@@ -122,6 +124,7 @@ esp_err_t otaUploadReceive(httpd_req_t* req) {
 
     Serial.printf("{\"status\":\"ota_started\",\"bytes\":%d,\"target\":\"%s\"}\n",
                   req->content_len, update->label);
+    s_otaActive.store(true);
 
     // Pause BLE scanning during flash writes to avoid radio/cache contention.
     if (auto* scan = NimBLEDevice::getScan()) {
@@ -132,6 +135,7 @@ esp_err_t otaUploadReceive(httpd_req_t* req) {
     esp_err_t err = esp_ota_begin(update, OTA_WITH_SEQUENTIAL_WRITES, &handle);
     if (err != ESP_OK) {
         Serial.printf("{\"status\":\"ota_failed\",\"stage\":\"begin\",\"err\":%d}\n", int(err));
+        s_otaActive.store(false);
         resumeBleScan();
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OTA begin failed");
         return ESP_FAIL;
@@ -147,6 +151,7 @@ esp_err_t otaUploadReceive(httpd_req_t* req) {
             }
             Serial.printf("{\"status\":\"ota_failed\",\"stage\":\"recv\",\"bytes\":%d}\n", total);
             esp_ota_abort(handle);
+            s_otaActive.store(false);
             resumeBleScan();
             httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Receive error");
             return ESP_FAIL;
@@ -157,6 +162,7 @@ esp_err_t otaUploadReceive(httpd_req_t* req) {
             if (static_cast<std::uint8_t>(s_otaRxBuf[0]) != kEspImageMagic) {
                 Serial.println("{\"status\":\"ota_rejected\",\"reason\":\"bad_magic\"}");
                 esp_ota_abort(handle);
+                s_otaActive.store(false);
                 resumeBleScan();
                 httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
                                     "Invalid ESP32 image magic (expected 0xE9)");
@@ -169,6 +175,7 @@ esp_err_t otaUploadReceive(httpd_req_t* req) {
             Serial.printf("{\"status\":\"ota_failed\",\"stage\":\"write\",\"bytes\":%d,\"err\":%d}\n",
                           total, int(err));
             esp_ota_abort(handle);
+            s_otaActive.store(false);
             resumeBleScan();
             httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OTA write failed");
             return ESP_FAIL;
@@ -179,6 +186,7 @@ esp_err_t otaUploadReceive(httpd_req_t* req) {
     err = esp_ota_end(handle);
     if (err != ESP_OK) {
         Serial.printf("{\"status\":\"ota_failed\",\"stage\":\"end\",\"err\":%d}\n", int(err));
+        s_otaActive.store(false);
         resumeBleScan();
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "OTA validation failed");
         return ESP_FAIL;
@@ -187,6 +195,7 @@ esp_err_t otaUploadReceive(httpd_req_t* req) {
     err = esp_ota_set_boot_partition(update);
     if (err != ESP_OK) {
         Serial.printf("{\"status\":\"ota_failed\",\"stage\":\"set_boot\",\"err\":%d}\n", int(err));
+        s_otaActive.store(false);
         resumeBleScan();
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Set boot partition failed");
         return ESP_FAIL;
@@ -284,6 +293,10 @@ void pollOtaHealth(bool wifiConnected, bool bleScanning) {
         Serial.printf("{\"status\":\"ota_rollback\",\"reason\":\"%s\"}\n", state.reason);
         esp_ota_mark_app_invalid_rollback_and_reboot();
     }
+}
+
+bool isOtaInProgress() {
+    return s_otaActive.load();
 }
 
 }  // namespace thermiq

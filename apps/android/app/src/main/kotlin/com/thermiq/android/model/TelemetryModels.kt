@@ -51,14 +51,19 @@ data class TelemetrySnapshot(
     val observed_at: String,
     val probes: List<ProbeInfo> = emptyList(),
     val readings: List<SensorReading> = emptyList(),
+    val active_relay_role: String? = null,
 ) {
     val isSimulated: Boolean
         get() = source == "simulator"
+
+    val isTravelRelay: Boolean
+        get() = source == "ble" && active_relay_role == "travel"
 
     val sourceLabel: String
         get() = when {
             source == "simulator" -> "Simulator"
             device_id == "direct-ble" -> "Direct Bluetooth"
+            active_relay_role == "travel" -> "Bluetooth relay · Travel"
             else -> "Bluetooth relay"
         }
 }

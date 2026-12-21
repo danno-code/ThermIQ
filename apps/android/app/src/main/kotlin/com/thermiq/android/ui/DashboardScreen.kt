@@ -119,6 +119,7 @@ fun DashboardScreen(
     onDismissFeedback: () -> Unit,
 ) {
     var showSettings by remember { mutableStateOf(false) }
+    var showTravelProvisioning by remember { mutableStateOf(false) }
     var targetProbe by remember { mutableStateOf<ProbeInfo?>(null) }
     var renameProbe by remember { mutableStateOf<ProbeInfo?>(null) }
     var sensorPlotProbeId by remember { mutableStateOf<String?>(null) }
@@ -400,6 +401,10 @@ fun DashboardScreen(
             onDebugModeChange = onDebugModeChange,
             onEnableEyeChartModesChange = onEnableEyeChartModesChange,
             onAlertsEnabledChange = onAlertsEnabledChange,
+            onOpenTravelProvisioning = {
+                showSettings = false
+                showTravelProvisioning = true
+            },
             onSave = { internalText, externalText ->
                 showSettings = false
                 onSaveEndpoints(internalText, externalText)
@@ -408,6 +413,12 @@ fun DashboardScreen(
                 showSettings = false
                 onResetEndpoints()
             },
+        )
+    }
+
+    if (showTravelProvisioning) {
+        RelayProvisioningSheet(
+            onDismiss = { showTravelProvisioning = false },
         )
     }
 
@@ -602,19 +613,40 @@ private fun ConnectionStatusPillRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .background(bg, RoundedCornerShape(999.dp))
-                .border(1.dp, border, RoundedCornerShape(999.dp))
-                .clickable { onOpenSettings() }
-                .padding(horizontal = 12.dp, vertical = 5.dp),
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = textColor,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Box(
+                modifier = Modifier
+                    .background(bg, RoundedCornerShape(999.dp))
+                    .border(1.dp, border, RoundedCornerShape(999.dp))
+                    .clickable { onOpenSettings() }
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = textColor,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            if (state.snapshot?.isTravelRelay == true) {
+                Box(
+                    modifier = Modifier
+                        .background(ThermIqColors.AmberBg, RoundedCornerShape(999.dp))
+                        .border(1.dp, ThermIqColors.AmberBorder, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = "Travel relay",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ThermIqColors.AmberText,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
         }
 
         IconButton(

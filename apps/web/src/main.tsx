@@ -271,7 +271,9 @@ function App() {
   const snapshot = state.status === 'ready' ? state.snapshot : undefined
   const probeNames = snapshot ? Object.fromEntries(snapshot.probes.map((probe) => [probe.id, probe.name])) : undefined
   const source = snapshot?.source === 'simulator' ? 'Simulator'
-    : snapshot?.device_id === 'direct-ble' ? 'Direct Bluetooth' : 'Bluetooth relay'
+    : snapshot?.device_id === 'direct-ble' ? 'Direct Bluetooth'
+      : snapshot?.active_relay_role === 'travel' ? 'Bluetooth relay · Travel'
+        : 'Bluetooth relay'
 
   return (
     <main>

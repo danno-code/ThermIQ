@@ -17,6 +17,7 @@ apps/web/test-results/
 gateway/ble/.pio/
 
 gateway/ble/include/relay_config.hpp
+gateway/ble/include/relay_travel_config.hpp
 
 logs/
 *.jsonl

@@ -347,3 +347,106 @@ class RelayTests(IsolatedAsyncioTestCase):
                 if r["sensor_type"] == "internal_shaft"
             }
             self.assertEqual(shaft_indices, {0, 1, 2, 3})
+
+    async def test_travel_heartbeat_does_not_preempt_home_relay(self):
+        # Travel heartbeat alone verifies connectivity without taking over telemetry priority.
+        hb = await self.client.post(
+            "/api/v1/relay/heartbeat",
+            json={
+                "relay_id": "thermiq-travel-1234abcd",
+                "relay_role": "travel",
+                "fw_version": "0.3.0",
+                "wifi_rssi_dbm": -58,
+                "simulated": True,
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(hb.status_code, 200)
+        self.assertEqual(hb.json(), {"ok": True, "active_role": "home", "standby": False})
+
+        # Legacy home relay payload (omitting relay_id/relay_role) still stores normally.
+        res = await self.post()
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json(), {"stored": True})
+        snap = (await self.client.get("/api/v1/telemetry")).json()
+        self.assertEqual(snap["active_relay_role"], "home")
+
+    async def test_travel_readings_preempt_home_and_auto_fallback_after_timeout(self):
+        # 1. Home relay starts feeding probe-1 at 55C.
+        home_first = await self.post({
+            "sample_id": str(uuid4()),
+            "probe_id": "probe-1",
+            "measured_at": datetime.now(UTC).isoformat(),
+            "simulated": True,
+            "values": {"food_temperature": 55.0},
+        })
+        self.assertEqual(home_first.json(), {"stored": True})
+
+        # 2. Travel relay sends a real probe reading -> switches priority to travel.
+        travel_res = await self.post({
+            "sample_id": str(uuid4()),
+            "probe_id": "probe-1",
+            "measured_at": datetime.now(UTC).isoformat(),
+            "simulated": True,
+            "relay_id": "thermiq-travel-a1b2c3d4",
+            "relay_role": "travel",
+            "values": {"food_temperature": 62.5},
+        })
+        self.assertEqual(travel_res.status_code, 200)
+        self.assertEqual(travel_res.json(), {"stored": True})
+
+        snap = (await self.client.get("/api/v1/telemetry")).json()
+        self.assertEqual(snap["active_relay_role"], "travel")
+        self.assertEqual(snap["readings"][0]["temperature_c"], 62.5)
+
+        # 3. Home relay uploading while travel is active receives HTTP 200 standby=true and is not stored.
+        home_standby = await self.post({
+            "sample_id": str(uuid4()),
+            "probe_id": "probe-1",
+            "measured_at": datetime.now(UTC).isoformat(),
+            "simulated": True,
+            "values": {"food_temperature": 56.0},
+        })
+        self.assertEqual(home_standby.status_code, 200)
+        self.assertEqual(home_standby.json(), {"stored": False, "standby": True})
+        snap_still_travel = (await self.client.get("/api/v1/telemetry")).json()
+        self.assertEqual(snap_still_travel["readings"][0]["temperature_c"], 62.5)
+
+        # 4. Health reports active_role == travel and sanitized sources.
+        health = (await self.client.get("/api/health")).json()
+        self.assertEqual(health["relay"]["active_role"], "travel")
+        self.assertEqual({src["role"] for src in health["relay"]["sources"]}, {"home", "travel"})
+
+        # 5. Simulate travel relay going silent for > 20 seconds -> home automatically resumes!
+        stale_us = int((datetime.now(UTC) - timedelta(seconds=25)).timestamp() * 1_000_000)
+        with closing(sqlite3.connect(os.environ["THERMIQ_RELAY_DB"])) as db, db:
+            db.execute(
+                "UPDATE relay_sources SET last_reading_us = ? WHERE relay_role = 'travel'",
+                (stale_us,),
+            )
+
+        home_resume = await self.post({
+            "sample_id": str(uuid4()),
+            "probe_id": "probe-1",
+            "measured_at": datetime.now(UTC).isoformat(),
+            "simulated": True,
+            "values": {"food_temperature": 58.0},
+        })
+        self.assertEqual(home_resume.status_code, 200)
+        self.assertEqual(home_resume.json(), {"stored": True})
+        snap_resumed = (await self.client.get("/api/v1/telemetry")).json()
+        self.assertEqual(snap_resumed["active_relay_role"], "home")
+        self.assertEqual(snap_resumed["readings"][0]["temperature_c"], 58.0)
+
+    async def test_heartbeat_requires_auth_and_matching_provenance(self):
+        unauth = await self.client.post(
+            "/api/v1/relay/heartbeat",
+            json={"relay_id": "thermiq-travel-1", "relay_role": "travel", "simulated": True},
+        )
+        self.assertEqual(unauth.status_code, 401)
+        wrong_prov = await self.client.post(
+            "/api/v1/relay/heartbeat",
+            json={"relay_id": "thermiq-travel-1", "relay_role": "travel", "simulated": False},
+            headers=self.headers,
+        )
+        self.assertEqual(wrong_prov.status_code, 422)

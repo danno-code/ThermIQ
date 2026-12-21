@@ -140,3 +140,71 @@ python3 ota_push.py --host <relay-ip-or-mdns> --env m5stack-atom-relay-rssi
   slots, `60.9%` flash used), HTTP `403` on unauthenticated `/ota/status`, and
   live `1,215.7 KB` wireless OTA (`app0` -> `app1`) completing in ~24 seconds
   with `ota_state=valid` confirmation.
+
+## Travel Relay (M5Stack AtomS3 Lite, ESP32-S3FN8)
+
+The `esp32-s3-travel` environment targets the **M5Stack AtomS3 Lite**
+(`ESP32-S3FN8`, 8 MB embedded quad flash, front button on `GPIO41`, WS2812B
+RGB status LED on `GPIO35`, native USB-Serial/JTAG).
+
+### Setup & Flashing
+
+1. Copy `include/relay_travel_config.example.hpp` to `include/relay_travel_config.hpp`
+   (ignored by Git) and fill in your initial 2.4 GHz Wi-Fi credentials, external
+   HTTPS readings endpoint (e.g., `https://<your-ddns-host>/api/v1/relay/readings`),
+   and shared `RELAY_TOKEN`. The example includes the public Let's Encrypt
+   **ISRG Root X1** CA certificate so 90-day renewals work without reflashing.
+   Optionally define `THERMIQ_LAN_FALLBACK_MDNS` (e.g., `"thermiq-home"`) if your
+   home router blocks NAT hairpinning when testing the travel relay on your home LAN.
+2. Flash over USB once to install the 8 MB dual-slot partition table (`partitions_ota_8mb.csv`,
+   two `3,584 KB` OTA slots):
+
+   ```sh
+   pio run -e esp32-s3-travel -t upload
+   ```
+
+3. Push all future updates wirelessly over Wi-Fi:
+
+   ```sh
+   pio run -e esp32-s3-travel
+   python3 ota_push.py --host thermiq-travel-<efuse-id>.local --env esp32-s3-travel
+   ```
+
+### BLE Wi-Fi Provisioning (Physical Button Security)
+
+- **Enter/Exit pairing mode:** Hold the AtomS3 front button (`GPIO41`) for **3 seconds**
+  until the LED pulses blue. Pairing mode has **no auto-timeout** and **never**
+  auto-enters on Wi-Fi failure (strict physical access security).
+- Open the ThermIQ Android app → **Settings → Travel Relay Wi-Fi Setup** to scan
+  for `ThermIQ-Travel-Setup` (service UUID `7b4e0001-9f3a-4c6e-8b2d-1a5f9e0c3d11`)
+  and write new 2.4 GHz Wi-Fi credentials to NVS flash. The Wi-Fi password
+  characteristic is write-only and never printed to serial or logs.
+- If NTP (UDP 123) is blocked on a guest network, the relay automatically falls
+  back to syncing UTC time from the HTTPS `Date` response header on heartbeats.
+
+### Status LED States (`GPIO35`)
+
+| State | Color & Pattern | Meaning |
+| :--- | :--- | :--- |
+| **OTA Flashing** | Purple, fast pulse (4 Hz) | Receiving wireless firmware update on port `8032` |
+| **BLE Wi-Fi Pairing** | Blue, fast pulse (4 Hz) | Advertising `ThermIQ-Travel-Setup` for Android Wi-Fi setup |
+| **Critical Error** | Red, rapid blink (5 Hz) | Invalid config (URL/token) or BLE scan failed |
+| **Connecting Wi-Fi** | Cyan, slow blink (1 Hz) | Associating with configured 2.4 GHz Wi-Fi SSID |
+| **Link / Auth / Time Issue** | Amber, double-blink | Wi-Fi connected, but clock sync or HTTPS link to server failed |
+| **Ready / Standby** | Green, soft slow breath | Connected to Wi-Fi & server; waiting for nearby CQ60 probes |
+| **Active & Uploading** | Solid Green | Actively receiving CQ60 readings and uploading (`HTTP 200`) |
+
+### Dual-Relay Priority & External HTTPS Scope
+
+- Expose **only** `POST /api/v1/relay/readings` and `POST /api/v1/relay/heartbeat`
+  through your TLS reverse proxy (e.g., Caddy on port `443`).
+- Heartbeats verify connectivity without taking priority. Only real probe readings
+  from a `relay_role: "travel"` relay promote priority to `travel` (returning
+  `HTTP 200 {"stored": false, "standby": true}` to the `home` relay). Once `travel`
+  is silent for `> 20s`, the `home` relay resumes automatically.
+- **Hardware validation:** Verified on M5Stack AtomS3 Lite (`ESP32-S3FN8`, rev v0.2,
+  8 MB flash): USB flash of `partitions_ota_8mb.csv` + `esp32-s3-travel` (`3,584 KB`
+  slots, `31.1%` flash used, `17.2%` RAM), live `1,116.6 KB` wireless OTA (`app0` →
+  `app1`) verified with `ota_state=valid`, Let's Encrypt HTTPS `POST /api/v1/relay/heartbeat`
+  and live CQ60 probe readings (`HTTP 200`), and automatic home→travel failover while
+  the home ATOM Lite remained plugged in.

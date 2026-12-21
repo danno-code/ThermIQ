@@ -4,7 +4,7 @@ import math
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -13,6 +13,8 @@ from providers import ProviderUnavailable
 from telemetry import Probe, SensorReading, TelemetrySnapshot
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+RelayRole = Literal["home", "travel"]
+TRAVEL_ACTIVE_WINDOW = timedelta(seconds=20)
 CHANNEL_NAMES = (
     "food_temperature",
     "ambient_temperature",
@@ -108,7 +110,19 @@ class RelaySample(BaseModel):
     measured_at: AwareDatetime
     simulated: bool = False
     rssi_dbm: Annotated[int, Field(strict=True, ge=-127, le=20)] | None = None
+    relay_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")] | None = None
+    relay_role: RelayRole | None = None
     values: RelayValues
+
+
+class RelayHeartbeat(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    relay_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")]
+    relay_role: RelayRole = "travel"
+    fw_version: Annotated[str, Field(min_length=1, max_length=32)] | None = None
+    wifi_rssi_dbm: Annotated[int, Field(strict=True, ge=-127, le=20)] | None = None
+    queue_depth: Annotated[int, Field(strict=True, ge=0, le=10000)] | None = None
+    simulated: bool = False
 
 
 class RelayHistory(BaseModel):
@@ -169,6 +183,16 @@ class RelayStore:
                         received_us INTEGER NOT NULL,
                         value REAL,
                         PRIMARY KEY (simulated, probe_pk, channel_idx)
+                    ) WITHOUT ROWID;
+                    CREATE TABLE IF NOT EXISTS relay_sources (
+                        simulated INTEGER NOT NULL,
+                        relay_id TEXT NOT NULL,
+                        relay_role TEXT NOT NULL,
+                        last_heartbeat_us INTEGER,
+                        last_reading_us INTEGER,
+                        fw_version TEXT,
+                        wifi_rssi_dbm INTEGER,
+                        PRIMARY KEY (simulated, relay_id)
                     ) WITHOUT ROWID;
                 """)
                 migrated = self._migrate_legacy_tables(db)
@@ -275,13 +299,87 @@ class RelayStore:
             db.execute("DROP TABLE IF EXISTS relay_samples")
         return True
 
+    def _active_role(self, db: sqlite3.Connection, now: datetime) -> RelayRole:
+        cutoff_us = _to_us(now.astimezone(UTC) - TRAVEL_ACTIVE_WINDOW)
+        row = db.execute(
+            """
+            SELECT 1 FROM relay_sources
+            WHERE simulated = ? AND relay_role = 'travel'
+              AND last_reading_us IS NOT NULL AND last_reading_us >= ?
+            LIMIT 1
+            """,
+            (int(self.simulated), cutoff_us),
+        ).fetchone()
+        return "travel" if row is not None else "home"
+
+    def record_heartbeat(self, heartbeat: RelayHeartbeat, received_at: datetime) -> dict[str, Any]:
+        received_us = _to_us(received_at)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                """
+                INSERT INTO relay_sources (
+                    simulated, relay_id, relay_role, last_heartbeat_us, last_reading_us,
+                    fw_version, wifi_rssi_dbm
+                ) VALUES (?, ?, ?, ?, NULL, ?, ?)
+                ON CONFLICT(simulated, relay_id) DO UPDATE SET
+                    relay_role = excluded.relay_role,
+                    last_heartbeat_us = MAX(COALESCE(relay_sources.last_heartbeat_us, 0), excluded.last_heartbeat_us),
+                    fw_version = COALESCE(excluded.fw_version, relay_sources.fw_version),
+                    wifi_rssi_dbm = COALESCE(excluded.wifi_rssi_dbm, relay_sources.wifi_rssi_dbm)
+                """,
+                (
+                    int(heartbeat.simulated),
+                    heartbeat.relay_id,
+                    heartbeat.relay_role,
+                    received_us,
+                    heartbeat.fw_version,
+                    heartbeat.wifi_rssi_dbm,
+                ),
+            )
+            active_role = self._active_role(db, received_at)
+        return {
+            "ok": True,
+            "active_role": active_role,
+            "standby": heartbeat.relay_role == "home" and active_role == "travel",
+        }
+
+    def relay_status(self, now: datetime | None = None) -> dict[str, Any]:
+        current = (now or datetime.now(UTC)).astimezone(UTC)
+        now_us = _to_us(current)
+        with closing(sqlite3.connect(self.path)) as db:
+            active_role = self._active_role(db, current)
+            rows = db.execute(
+                """
+                SELECT relay_role, last_heartbeat_us, last_reading_us, fw_version, wifi_rssi_dbm
+                FROM relay_sources
+                WHERE simulated = ?
+                ORDER BY relay_role ASC, COALESCE(last_reading_us, last_heartbeat_us, 0) DESC
+                """,
+                (int(self.simulated),),
+            ).fetchall()
+        sources = []
+        for role, hb_us, read_us, fw_version, wifi_rssi in rows:
+            sources.append({
+                "role": role,
+                "last_heartbeat_age_s": round(max(0, now_us - hb_us) / 1_000_000, 1) if hb_us is not None else None,
+                "last_reading_age_s": round(max(0, now_us - read_us) / 1_000_000, 1) if read_us is not None else None,
+                "fw_version": fw_version,
+                "wifi_rssi_dbm": wifi_rssi,
+            })
+        return {"active_role": active_role, "sources": sources}
+
     def record(self, sample: RelaySample, received_at: datetime) -> bool:
+        stored, _standby = self.record_with_status(sample, received_at)
+        return stored
+
+    def record_with_status(self, sample: RelaySample, received_at: datetime) -> tuple[bool, bool]:
         fields = sample.values.model_dump(exclude_unset=True)
         measured_at = sample.measured_at.astimezone(UTC)
         sample_bytes = sample.sample_id.bytes
         metadata = sample.model_dump(mode="json", exclude={"values", "measured_at"})
-        if metadata.get("rssi_dbm") is None:
-            metadata.pop("rssi_dbm", None)
+        for optional_key in ("rssi_dbm", "relay_id", "relay_role"):
+            if metadata.get(optional_key) is None:
+                metadata.pop(optional_key, None)
         payload = json.dumps(
             {**metadata, "measured_at": measured_at.isoformat(), "values": fields},
             sort_keys=True,
@@ -289,6 +387,8 @@ class RelayStore:
         payload_hash = hashlib.sha256(payload.encode("utf-8")).digest()
         measured_us = _to_us(measured_at)
         received_us = _to_us(received_at)
+        role: RelayRole = sample.relay_role or "home"
+        relay_id = sample.relay_id or f"default-{role}"
 
         present_mask = 0
         values: list[float | None] = [None] * len(CHANNEL_NAMES)
@@ -298,6 +398,21 @@ class RelayStore:
             values[idx] = value
 
         with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                """
+                INSERT INTO relay_sources (
+                    simulated, relay_id, relay_role, last_heartbeat_us, last_reading_us,
+                    fw_version, wifi_rssi_dbm
+                ) VALUES (?, ?, ?, NULL, ?, NULL, NULL)
+                ON CONFLICT(simulated, relay_id) DO UPDATE SET
+                    relay_role = excluded.relay_role,
+                    last_reading_us = MAX(COALESCE(relay_sources.last_reading_us, 0), excluded.last_reading_us)
+                """,
+                (int(sample.simulated), relay_id, role, received_us),
+            )
+            if role == "home" and self._active_role(db, received_at) == "travel":
+                return False, True
+
             db.execute("INSERT OR IGNORE INTO relay_probes (probe_id) VALUES (?)", (sample.probe_id,))
             probe_pk, = db.execute("SELECT id FROM relay_probes WHERE probe_id = ?", (sample.probe_id,)).fetchone()
             result = db.execute(
@@ -322,7 +437,7 @@ class RelayStore:
                 ).fetchone()
                 if bytes(existing) != payload_hash:
                     raise SampleConflict
-                return False
+                return False, False
 
             db.executemany(
                 """
@@ -355,7 +470,7 @@ class RelayStore:
                     "DELETE FROM relay_latest_state WHERE measured_us < ? AND sample_id != ?",
                     (cutoff_us, sample_bytes),
                 )
-        return True
+        return True, False
 
     def latest_snapshot(self) -> TelemetrySnapshot:
         now = datetime.now(UTC)
@@ -366,6 +481,7 @@ class RelayStore:
                 JOIN relay_probes AS p ON p.id = s.probe_pk
                 WHERE s.simulated = ?
             """, (int(self.simulated),)).fetchall()
+            active_role = self._active_role(db, now)
         if not rows:
             raise ProviderUnavailable("Waiting for BLE relay readings.")
         rows.sort(key=lambda row: (row[0], CHANNEL_NAMES[row[1]]))
@@ -392,6 +508,7 @@ class RelayStore:
         return TelemetrySnapshot(
             source=source, device_id=device, probes=list(probes.values()),
             readings=readings, observed_at=max(reading.measured_at for reading in readings),
+            active_relay_role=active_role,
         )
 
     def history(

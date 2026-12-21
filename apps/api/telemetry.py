@@ -39,3 +39,4 @@ class TelemetrySnapshot(BaseModel):
     observed_at: AwareDatetime
     probes: list[Probe]
     readings: list[SensorReading]
+    active_relay_role: Literal["home", "travel"] | None = None

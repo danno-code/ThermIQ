@@ -47,6 +47,7 @@ fun ConnectionSettingsSheet(
     onDebugModeChange: (Boolean) -> Unit,
     onEnableEyeChartModesChange: (Boolean) -> Unit,
     onAlertsEnabledChange: (Boolean) -> Unit,
+    onOpenTravelProvisioning: () -> Unit,
     onSave: (internalHostsText: String, externalUrl: String) -> Unit,
     onResetDefaults: () -> Unit,
 ) {
@@ -152,6 +153,33 @@ fun ConnectionSettingsSheet(
                 )
             }
 
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ThermIqColors.Background, RoundedCornerShape(10.dp))
+                    .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Travel Relay Wi-Fi Setup",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ThermIqColors.TextPrimary,
+                    )
+                    Text(
+                        text = "Send 2.4 GHz Wi-Fi credentials to your AtomS3 travel relay over Bluetooth",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ThermIqColors.TextSecondary,
+                    )
+                }
+                OutlinedButton(onClick = onOpenTravelProvisioning) {
+                    Text("Configure")
+                }
+            }
+
             HorizontalDivider(color = ThermIqColors.BorderSubtle)
 
             Text(
@@ -213,7 +241,34 @@ fun ConnectionSettingsSheet(
             }
 
             if ((config.debugMode || isDisconnected) && latestAttempts.isNotEmpty()) {
-                HorizontalDivider(color = ThermIqColors.BorderSubtle)
+                Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ThermIqColors.Background, RoundedCornerShape(10.dp))
+                    .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Travel Relay Wi-Fi Setup",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ThermIqColors.TextPrimary,
+                    )
+                    Text(
+                        text = "Send 2.4 GHz Wi-Fi credentials to your AtomS3 travel relay over Bluetooth",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ThermIqColors.TextSecondary,
+                    )
+                }
+                OutlinedButton(onClick = onOpenTravelProvisioning) {
+                    Text("Configure")
+                }
+            }
+
+            HorizontalDivider(color = ThermIqColors.BorderSubtle)
                 Text(
                     text = "Latest discovery scan",
                     style = MaterialTheme.typography.titleSmall,

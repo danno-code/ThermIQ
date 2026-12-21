@@ -18,8 +18,22 @@
 #include <esp_timer.h>
 #include <sys/time.h>
 
+#ifdef THERMIQ_TRAVEL_CONFIG
+#include "relay_travel_config.hpp"
+#else
 #include "relay_config.hpp"
+#endif
+
 #include "relay_payload.hpp"
+
+#ifdef THERMIQ_ENABLE_PROVISIONING
+#include "ble_provisioning.hpp"
+#include "relay_nvs_config.hpp"
+#endif
+
+#ifdef THERMIQ_ENABLE_STATUS_LED
+#include "status_led.hpp"
+#endif
 #endif
 
 #include "cq60.hpp"
@@ -134,10 +148,61 @@ std::string pending;
 bool pendingSample = false;
 bool scanStarted = false;
 bool otaStarted = false;
+bool configValid = false;
 ScanEvent sample{};
 unsigned retrySeconds = 1;
 std::uint32_t retryStarted = 0;
 std::uint32_t retryDelay = 0;
+
+char relayIdBuf[32] = {0};
+int lastHttpStatus = 0;
+bool serverHealthy = false;
+std::uint32_t lastProbeUploadOkMs = 0;
+std::uint32_t lastHeartbeatAttemptMs = 0;
+bool heartbeatSentOnce = false;
+
+#ifdef THERMIQ_ENABLE_PROVISIONING
+thermiq::RuntimeRelayConfig runtimeConfig{};
+#endif
+
+#ifdef THERMIQ_ENABLE_STATUS_LED
+thermiq::ButtonHoldDetector pairingButton{};
+#endif
+
+const char* activeRelayUrl() {
+#ifdef THERMIQ_ENABLE_PROVISIONING
+    return runtimeConfig.relayUrl.c_str();
+#else
+    return RELAY_URL;
+#endif
+}
+
+const char* activeRelayToken() {
+#ifdef THERMIQ_ENABLE_PROVISIONING
+    return runtimeConfig.relayToken.c_str();
+#else
+    return RELAY_TOKEN;
+#endif
+}
+
+bool isTimeSynced() {
+    timeval now{};
+    gettimeofday(&now, nullptr);
+    return now.tv_sec >= 1700000000;
+}
+
+void maybeSyncClockFromHttpDate(const String& dateHeader) {
+    if (dateHeader.isEmpty() || isTimeSynced()) return;
+    std::int64_t epochSec = 0;
+    if (thermiq::parseHttpDateToEpoch(dateHeader.c_str(), epochSec)) {
+        timeval tv{};
+        tv.tv_sec = static_cast<time_t>(epochSec);
+        tv.tv_usec = 0;
+        settimeofday(&tv, nullptr);
+        Serial.printf("{\"status\":\"clock_synced_http_date\",\"epoch\":%lld}\n",
+                      static_cast<long long>(epochSec));
+    }
+}
 
 std::string makePayload(const ScanEvent& reading, const timeval& now) {
     const std::int64_t wallUs = std::int64_t(now.tv_sec) * 1000000 + now.tv_usec;
@@ -167,39 +232,60 @@ std::string makePayload(const ScanEvent& reading, const timeval& now) {
 #else
     const int* rssiPtr = nullptr;
 #endif
-    return thermiq::relayPayload(reading.address, reading.packet, uuid, timestamp, rssiPtr);
+#ifdef THERMIQ_RELAY_ROLE
+    const char* role = THERMIQ_RELAY_ROLE;
+    const char* rid = relayIdBuf[0] ? relayIdBuf : nullptr;
+#else
+    const char* role = nullptr;
+    const char* rid = nullptr;
+#endif
+    return thermiq::relayPayload(reading.address, reading.packet, uuid, timestamp, rssiPtr, rid, role);
 }
 
-int sendOnce(HTTPClient& http, thermiq::BonjourTlsClient& client, const std::string& body) {
+int sendOnce(HTTPClient& http, thermiq::BonjourTlsClient& client,
+             const char* url, const std::string& body) {
     int status = -1;
-    if (http.begin(client, RELAY_URL)) {
+    if (http.begin(client, url)) {
+        static const char* kHeaderKeys[] = {"Date"};
+        http.collectHeaders(kHeaderKeys, 1);
         http.addHeader("Content-Type", "application/json");
-        http.addHeader("Authorization", String("Bearer ") + RELAY_TOKEN);
+        http.addHeader("Authorization", String("Bearer ") + activeRelayToken());
         status = http.POST(body.c_str());
-        if (status > 0) http.getString();
+        if (status > 0) {
+            maybeSyncClockFromHttpDate(http.header("Date"));
+            http.getString();
+        }
         http.end();
     }
     if (status <= 0) client.stop();
     return status;
 }
 
-int postPayload(const std::string& body) {
+int postJson(const char* url, const std::string& body, bool resetCache = false) {
     static thermiq::BonjourTlsClient client;
     static HTTPClient http;
     static bool initialized = false;
     if (!initialized) {
         client.setCACert(RELAY_CA_PEM);
+#ifdef THERMIQ_LAN_FALLBACK_MDNS
+        client.setLanFallbackMdnsLabel(THERMIQ_LAN_FALLBACK_MDNS);
+#endif
         client.setHandshakeTimeout(5);
         http.setReuse(true);
         http.setConnectTimeout(4000);
         http.setTimeout(4000);
         initialized = true;
     }
+    if (resetCache) {
+        client.stop();
+        client.clearResolvedCache();
+        return 0;
+    }
 
     const bool reused = client.connected();
-    int status = sendOnce(http, client, body);
+    int status = sendOnce(http, client, url, body);
     // Reconnect once immediately if the server closed an idle keep-alive socket.
-    if (status <= 0 && reused) status = sendOnce(http, client, body);
+    if (status <= 0 && reused) status = sendOnce(http, client, url, body);
     return status;
 }
 
@@ -215,22 +301,58 @@ bool upload() {
         pendingSample = true;
     }
 
-    const int status = postPayload(pending);
+    const int status = postJson(activeRelayUrl(), pending);
+    lastHttpStatus = status;
     if (thermiq::retryUpload(status)) {
+        serverHealthy = false;
         retryStarted = millis();
         retryDelay = retrySeconds * 1000;
         retrySeconds = std::min(retrySeconds * 2, 30u);
         Serial.printf("{\"status\":\"upload_retry\",\"http\":%d}\n", status);
         return false;
     }
+    const bool ok = status >= 200 && status < 300;
+    if (ok) {
+        serverHealthy = true;
+        lastProbeUploadOkMs = millis();
+    }
     Serial.printf("{\"status\":\"%s\",\"http\":%d}\n",
-                  status >= 200 && status < 300 ? "uploaded" : "sample_rejected", status);
+                  ok ? "uploaded" : "sample_rejected", status);
     pending.clear();
     pendingSample = false;
     retrySeconds = 1;
     retryDelay = 0;
     return true;
 }
+
+#ifdef THERMIQ_RELAY_ROLE
+void maybeSendHeartbeat(std::uint32_t nowMs) {
+    if (WiFi.status() != WL_CONNECTED) return;
+#ifdef THERMIQ_ENABLE_PROVISIONING
+    if (thermiq::isBleProvisioningActive()) return;
+#endif
+    const bool recentUpload = lastProbeUploadOkMs != 0 && (nowMs - lastProbeUploadOkMs) < 15000u;
+    if (recentUpload && isTimeSynced() && serverHealthy) return;
+
+    const std::uint32_t intervalMs = serverHealthy ? 15000u : 5000u;
+    if (heartbeatSentOnce && (nowMs - lastHeartbeatAttemptMs) < intervalMs) return;
+
+    heartbeatSentOnce = true;
+    lastHeartbeatAttemptMs = nowMs;
+
+    const unsigned qDepth = events ? static_cast<unsigned>(uxQueueMessagesWaiting(events)) : 0u;
+    const std::string hbUrl = thermiq::deriveHeartbeatUrl(activeRelayUrl());
+    const std::string hbBody = thermiq::relayHeartbeatPayload(
+        relayIdBuf, THERMIQ_RELAY_ROLE, THERMIQ_FW_VERSION,
+        static_cast<int>(WiFi.RSSI()), qDepth, false);
+
+    const int status = postJson(hbUrl.c_str(), hbBody);
+    lastHttpStatus = status;
+    serverHealthy = (status >= 200 && status < 300);
+    Serial.printf("{\"status\":\"%s\",\"http\":%d}\n",
+                  serverHealthy ? "heartbeat_ok" : "heartbeat_failed", status);
+}
+#endif
 #endif
 
 }  // namespace
@@ -238,13 +360,40 @@ bool upload() {
 void setup() {
     Serial.begin(115200);
 #ifdef THERMIQ_ENABLE_RELAY
-    if (strncmp(RELAY_URL, "https://", 8) != 0 || strlen(RELAY_TOKEN) < 32) {
+    thermiq::getRelayId(relayIdBuf, sizeof(relayIdBuf));
+
+#ifdef THERMIQ_ENABLE_STATUS_LED
+#ifndef THERMIQ_LED_PIN
+#define THERMIQ_LED_PIN 35
+#endif
+#ifndef THERMIQ_BUTTON_PIN
+#define THERMIQ_BUTTON_PIN 41
+#endif
+    thermiq::initStatusLed(THERMIQ_LED_PIN);
+    pinMode(THERMIQ_BUTTON_PIN, INPUT_PULLUP);
+#endif
+
+#ifdef THERMIQ_ENABLE_PROVISIONING
+    runtimeConfig = thermiq::loadRelayConfig(WIFI_SSID, WIFI_PASSWORD, RELAY_URL, RELAY_TOKEN);
+    const char* ssid = runtimeConfig.wifiSsid.c_str();
+    const char* pass = runtimeConfig.wifiPassword.c_str();
+#else
+    const char* ssid = WIFI_SSID;
+    const char* pass = WIFI_PASSWORD;
+#endif
+
+    configValid = (std::strncmp(activeRelayUrl(), "https://", 8) == 0 &&
+                   std::strlen(activeRelayToken()) >= 32);
+    if (!configValid) {
         Serial.println("{\"status\":\"invalid_relay_config\"}");
         return;
     }
+
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    if (ssid && ssid[0] != '\0') {
+        WiFi.begin(ssid, pass);
+    }
     configTime(0, 0, "pool.ntp.org", "time.nist.gov");
     events = xQueueCreate(256, sizeof(ScanEvent));
 #else
@@ -254,7 +403,14 @@ void setup() {
         Serial.println("{\"status\":\"queue_allocation_failed\"}");
         return;
     }
+
+#ifdef THERMIQ_ENABLE_PROVISIONING
+    NimBLEDevice::init(thermiq::kProvisioningDeviceName);
+    thermiq::initBleProvisioning(&runtimeConfig);
+#else
     NimBLEDevice::init("");
+#endif
+
     auto* scan = NimBLEDevice::getScan();
     scan->setActiveScan(false);
     scan->setInterval(100);
@@ -270,7 +426,31 @@ void setup() {
 
 void loop() {
 #ifdef THERMIQ_ENABLE_RELAY
+    const std::uint32_t nowMs = millis();
+
+#ifdef THERMIQ_ENABLE_PROVISIONING
+    const bool buttonPressed = (digitalRead(THERMIQ_BUTTON_PIN) == LOW);
+    if (pairingButton.update(buttonPressed, nowMs)) {
+        if (thermiq::isBleProvisioningActive()) {
+            thermiq::stopBleProvisioning();
+        } else {
+            thermiq::startBleProvisioning();
+        }
+    }
+    if (thermiq::isBleProvisioningActive()) {
+        if (thermiq::pollBleProvisioning(nowMs, lastHttpStatus, WIFI_SSID, WIFI_PASSWORD)) {
+            serverHealthy = false;
+            heartbeatSentOnce = false;
+            postJson(activeRelayUrl(), "", true);
+        }
+    }
+#endif
+
     const bool wifiConnected = (WiFi.status() == WL_CONNECTED);
+    if (!wifiConnected) {
+        serverHealthy = false;
+    }
+
     if (wifiConnected && !otaStarted) {
         char mdnsHost[48] = {0};
         if (thermiq::ensureMdnsStarted(mdnsHost, sizeof(mdnsHost))) {
@@ -279,7 +459,7 @@ void loop() {
 #ifdef THERMIQ_OTA_TOKEN
         const char* otaToken = THERMIQ_OTA_TOKEN;
 #else
-        const char* otaToken = RELAY_TOKEN;
+        const char* otaToken = activeRelayToken();
 #endif
         if (thermiq::startOtaServer(otaToken, mdnsHost, THERMIQ_OTA_PORT)) {
             otaStarted = true;
@@ -288,15 +468,44 @@ void loop() {
                           WiFi.localIP().toString().c_str(), THERMIQ_FW_VERSION);
         }
     }
-    thermiq::pollOtaHealth(wifiConnected, scanStarted);
+
+    const bool pairingNow =
+#ifdef THERMIQ_ENABLE_PROVISIONING
+        thermiq::isBleProvisioningActive();
+#else
+        false;
+#endif
+
+    thermiq::pollOtaHealth(wifiConnected, scanStarted || pairingNow);
 
     bool uploaded = false;
-    if (events) {
+    if (configValid && events && !pairingNow && !thermiq::isOtaInProgress()) {
         const auto lost = dropped.exchange(0);
         if (lost) Serial.printf("{\"status\":\"queue_full\",\"dropped\":%u}\n", lost);
         uploaded = upload();
+#ifdef THERMIQ_RELAY_ROLE
+        if (!uploaded) {
+            maybeSendHeartbeat(nowMs);
+        }
+#endif
     }
+
+#ifdef THERMIQ_ENABLE_STATUS_LED
+    thermiq::RelayStatusInputs ledInputs{};
+    ledInputs.otaInProgress = thermiq::isOtaInProgress();
+    ledInputs.pairingActive = pairingNow;
+    ledInputs.configValid = configValid;
+    ledInputs.bleScanRunning = scanStarted || pairingNow;
+    ledInputs.wifiConnected = wifiConnected;
+    ledInputs.timeSynced = isTimeSynced();
+    ledInputs.serverHealthy = serverHealthy;
+    ledInputs.recentProbeUpload =
+        (lastProbeUploadOkMs != 0 && (nowMs - lastProbeUploadOkMs) <= 15000u);
+    thermiq::updateStatusLed(thermiq::resolveRelayLedState(ledInputs), nowMs);
+    delay(uploaded && events && uxQueueMessagesWaiting(events) ? 1 : 20);
+#else
     delay(uploaded && events && uxQueueMessagesWaiting(events) ? 1 : 50);
+#endif
 #else
     ScanEvent event{};
     if (events && xQueueReceive(events, &event, pdMS_TO_TICKS(250))) printEvent(event);

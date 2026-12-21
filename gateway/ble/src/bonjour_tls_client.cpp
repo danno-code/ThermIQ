@@ -7,12 +7,17 @@
 
 namespace thermiq {
 
+void getRelayId(char* out, std::size_t outSize) {
+    if (!out || outSize == 0) return;
+    std::snprintf(out, outSize, "%s-%08lx", THERMIQ_MDNS_PREFIX,
+                  static_cast<unsigned long>(ESP.getEfuseMac() >> 16));
+}
+
 bool ensureMdnsStarted(char* fqdnOut, std::size_t fqdnOutSize) {
     static bool mdnsStarted = false;
     static char relayName[32] = {0};
     if (!relayName[0]) {
-        std::snprintf(relayName, sizeof(relayName), "thermiq-atom-%08lx",
-                      static_cast<unsigned long>(ESP.getEfuseMac() >> 16));
+        getRelayId(relayName, sizeof(relayName));
     }
     if (fqdnOut && fqdnOutSize > 0) {
         std::snprintf(fqdnOut, fqdnOutSize, "%s.local", relayName);
@@ -27,12 +32,57 @@ bool ensureMdnsStarted(char* fqdnOut, std::size_t fqdnOutSize) {
     return true;
 }
 
+void BonjourTlsClient::setLanFallbackMdnsLabel(const char* label) {
+    lanFallbackLabel = label ? String(label) : String("");
+    lanFallbackLabel.trim();
+    if (lanFallbackLabel.endsWith(".local")) {
+        lanFallbackLabel = lanFallbackLabel.substring(0, lanFallbackLabel.length() - 6);
+    }
+    cachedLanAddress = IPAddress(0, 0, 0, 0);
+    lanResolvedAt = 0;
+}
+
+void BonjourTlsClient::clearResolvedCache() {
+    cachedHost.clear();
+    cachedAddress = IPAddress(0, 0, 0, 0);
+    resolvedAt = 0;
+    cachedLanAddress = IPAddress(0, 0, 0, 0);
+    lanResolvedAt = 0;
+}
+
 int BonjourTlsClient::connect(const char* host, uint16_t port, int32_t timeout) {
     const String original(host);
     String normalized = original;
     normalized.toLowerCase();
     if (!normalized.endsWith(".local")) {
-        return WiFiClientSecure::connect(host, port, timeout);
+        // Fast path when a prior NAT-hairpin fallback already found the home server on LAN.
+        if (!lanFallbackLabel.isEmpty() &&
+            cachedLanAddress != IPAddress(0, 0, 0, 0) &&
+            millis() - lanResolvedAt < 60000) {
+            _timeout = timeout;
+            const int lanOk = WiFiClientSecure::connect(
+                cachedLanAddress, port, host, _CA_cert, _cert, _private_key);
+            if (lanOk) return lanOk;
+            cachedLanAddress = IPAddress(0, 0, 0, 0);
+        }
+
+        const int directOk = WiFiClientSecure::connect(host, port, timeout);
+        if (directOk || lanFallbackLabel.isEmpty()) return directOk;
+
+        // Direct internet failed (e.g. router blocks NAT hairpinning on home LAN).
+        // Try resolving the local server via mDNS while keeping full TLS SNI & cert
+        // verification against the original public hostname.
+        if (!ensureMdnsStarted()) return 0;
+        const IPAddress lanIp = MDNS.queryHost(lanFallbackLabel, 1000);
+        if (lanIp == IPAddress(0, 0, 0, 0)) return 0;
+        _timeout = timeout;
+        const int fallbackOk = WiFiClientSecure::connect(
+            lanIp, port, host, _CA_cert, _cert, _private_key);
+        if (fallbackOk) {
+            cachedLanAddress = lanIp;
+            lanResolvedAt = millis();
+        }
+        return fallbackOk;
     }
 
     const String label = original.substring(0, original.length() - 6);

@@ -28,6 +28,7 @@ export type Snapshot = {
   observed_at: string
   probes: ProbeInfo[]
   readings: Reading[]
+  active_relay_role?: 'home' | 'travel' | null
 }
 
 export type Unit = 'C' | 'F'

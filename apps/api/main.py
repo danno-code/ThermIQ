@@ -23,7 +23,7 @@ from direct_ble import DirectBluetoothProvider
 from equipment import EquipmentStore, equipment_router
 from probes import ProbeStore, probes_router
 from providers import ProviderUnavailable, SimulatedThermometerProvider
-from relay import RelayHistory, RelaySample, RelayStore, SampleConflict, parse_retention_hours
+from relay import RelayHeartbeat, RelayHistory, RelaySample, RelayStore, SampleConflict, parse_retention_hours
 from pydantic import ValidationError
 
 from sessions import (
@@ -176,7 +176,7 @@ def create_app(
                 )
                 raise HTTPException(422, detail)
             try:
-                stored = store.record(sample, received_at)
+                stored, standby = store.record_with_status(sample, received_at)
             except SampleConflict as error:
                 detail = "Sample ID already belongs to a different reading"
                 raw_logger.log_relay_sample(
@@ -188,15 +188,24 @@ def create_app(
                     detail=detail,
                 )
                 raise HTTPException(409, detail) from error
+            outcome = "standby" if standby else ("stored" if stored else "duplicate_retry")
             raw_logger.log_relay_sample(
                 sample,
                 received_at,
                 http_status=200,
-                outcome="stored" if stored else "duplicate_retry",
+                outcome=outcome,
                 device_id=device_id,
                 stored=stored,
             )
+            if standby:
+                return {"stored": False, "standby": True}
             return {"stored": stored}
+
+        @app.post("/api/v1/relay/heartbeat", dependencies=[Depends(authenticate)])
+        def ingest_heartbeat(heartbeat: RelayHeartbeat) -> dict[str, Any]:
+            if heartbeat.simulated != store.simulated:
+                raise HTTPException(422, "Heartbeat provenance does not match the relay mode")
+            return store.record_heartbeat(heartbeat, datetime.now(UTC))
 
         if raw_logger.enabled:
             @app.exception_handler(RequestValidationError)
@@ -253,6 +262,10 @@ def create_app(
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
         payload: dict[str, Any] = {"status": "ok", "telemetry_source": mode}
+        if store is not None:
+            relay_status = await run_in_threadpool(store.relay_status)
+            if relay_status["sources"]:
+                payload["relay"] = relay_status
         if debug_flags:
             payload["debug"] = sorted(debug_flags)
             if raw_logger.enabled:

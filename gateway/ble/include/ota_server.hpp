@@ -22,6 +22,9 @@ bool startOtaServer(const char* token, const char* mdnsHost,
 // Advance first-boot OTA rollback confirmation when running in PENDING_VERIFY.
 void pollOtaHealth(bool wifiConnected, bool bleScanning);
 
+// Thread-safe indicator while an HTTP OTA firmware image is being written.
+bool isOtaInProgress();
+
 }  // namespace thermiq
 
 #endif

@@ -1,0 +1,9 @@
+# Name,   Type, SubType, Offset,   Size,     Flags
+# 8 MB Max-OTA dual-slot partition table for M5Stack AtomS3 Lite (ESP32-S3FN8).
+# Provides two 3,584 KB (3.5 MB) OTA slots (app0 & app1) so travel relay firmware
+# with NimBLE + TLS + BLE Wi-Fi provisioning + HTTP OTA has generous headroom.
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x380000,
+app1,     app,  ota_1,   0x390000, 0x380000,
+coredump, data, coredump,0x710000, 0x10000,

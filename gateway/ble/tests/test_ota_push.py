@@ -89,6 +89,19 @@ class OtaPushTest(unittest.TestCase):
             )
             self.assertTrue(ok)
 
+    def test_resolve_token_uses_travel_config_for_travel_env(self):
+        args = ota_push.build_parser().parse_args(
+            ["--host", "192.0.2.20", "--env", "esp32-s3-travel"]
+        )
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(
+                ota_push, "extract_token_from_config", return_value="t" * 32
+            ) as mocked,
+        ):
+            self.assertEqual(ota_push.resolve_token(args), "t" * 32)
+            mocked.assert_called_once_with(ota_push.TRAVEL_CONFIG_HPP)
+
 
 if __name__ == "__main__":
     unittest.main()
