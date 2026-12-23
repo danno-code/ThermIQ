@@ -40,6 +40,19 @@ class EquipmentTests(IsolatedAsyncioTestCase):
             changed = await client.put(url, json={**layout, "name": "Smoker test layout"})
             self.assertEqual(changed.status_code, 200)
             self.assertEqual(changed.json()["id"], profile["id"])
+            # Reject rack elevation exceeding chamber height; accept valid upper-rack Z elevation.
+            too_high = {**layout, "food": [{**layout["food"][0], "z_mm": 350}]}
+            self.assertEqual((await client.put(url, json=too_high)).status_code, 422)
+            upper_rack = {
+                **layout,
+                "name": "Smoker test layout",
+                "food": [{**layout["food"][0], "z_mm": 120}],
+                "probes": [{**layout["probes"][0], "z_mm": 120}],
+            }
+            changed = await client.put(url, json=upper_rack)
+            self.assertEqual(changed.status_code, 200)
+            self.assertEqual(changed.json()["food"][0]["z_mm"], 120)
+            self.assertEqual(changed.json()["probes"][0]["z_mm"], 120)
 
         restarted = create_app("simulator")
         async with restarted.router.lifespan_context(restarted), AsyncClient(

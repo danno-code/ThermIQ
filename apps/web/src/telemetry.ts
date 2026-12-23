@@ -11,6 +11,13 @@ export type Reading = {
   quality: 'valid' | 'missing' | 'invalid' | 'stale' | 'unsupported'
 }
 
+export type CookMilestone = {
+  id: string
+  label: string
+  kind: 'temp_c' | 'elapsed_minutes' | 'repeat_minutes'
+  value: number
+}
+
 export type ProbeInfo = {
   id: string
   name: string
@@ -20,6 +27,9 @@ export type ProbeInfo = {
   known_thickness_mm?: number | null
   prediction_started_at?: string | null
   resting_started_at?: string | null
+  min_ambient_c?: number | null
+  max_ambient_c?: number | null
+  milestones?: CookMilestone[]
 }
 
 export type Snapshot = {

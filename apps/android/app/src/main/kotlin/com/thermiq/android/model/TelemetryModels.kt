@@ -6,6 +6,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -21,6 +23,14 @@ data class AccessResponse(
 )
 
 @Serializable
+data class CookMilestoneDto(
+    val id: String,
+    val label: String,
+    val kind: String,
+    val value: Double,
+)
+
+@Serializable
 data class ProbeInfo(
     val id: String,
     val name: String,
@@ -30,6 +40,9 @@ data class ProbeInfo(
     val known_thickness_mm: Double? = null,
     val prediction_started_at: String? = null,
     val resting_started_at: String? = null,
+    val min_ambient_c: Double? = null,
+    val max_ambient_c: Double? = null,
+    val milestones: List<CookMilestoneDto> = emptyList(),
 )
 
 @Serializable
@@ -121,6 +134,12 @@ data class ProbePredictionPatch(
     val clearStartedAt: Boolean = false,
     val restNow: Boolean = false,
     val clearRestingStartedAt: Boolean = false,
+    val setMinAmbientC: Boolean = false,
+    val minAmbientC: Double? = null,
+    val setMaxAmbientC: Boolean = false,
+    val maxAmbientC: Double? = null,
+    val setMilestones: Boolean = false,
+    val milestones: List<CookMilestoneDto> = emptyList(),
 ) {
     fun toJsonString(): String = buildJsonObject {
         if (setFoodType) {
@@ -131,6 +150,15 @@ data class ProbePredictionPatch(
         }
         if (setTargetAmbientC) {
             put("target_ambient_c", targetAmbientC?.let(::JsonPrimitive) ?: JsonNull)
+        }
+        if (setMinAmbientC) {
+            put("min_ambient_c", minAmbientC?.let(::JsonPrimitive) ?: JsonNull)
+        }
+        if (setMaxAmbientC) {
+            put("max_ambient_c", maxAmbientC?.let(::JsonPrimitive) ?: JsonNull)
+        }
+        if (setMilestones) {
+            put("milestones", Json.parseToJsonElement(Json.encodeToString(milestones)))
         }
         if (startNow) {
             put("start_now", JsonPrimitive(true))
@@ -154,6 +182,9 @@ data class ProbePredictionStateDto(
     val known_thickness_mm: Double? = null,
     val started_at: String? = null,
     val resting_started_at: String? = null,
+    val min_ambient_c: Double? = null,
+    val max_ambient_c: Double? = null,
+    val milestones: List<CookMilestoneDto> = emptyList(),
 )
 
 @Serializable

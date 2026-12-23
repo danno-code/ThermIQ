@@ -25,6 +25,7 @@ import com.thermiq.android.model.hasStartedOnHeat
 import com.thermiq.android.ui.DashboardScreen
 import com.thermiq.android.ui.ThermIqViewModel
 import com.thermiq.android.ui.theme.ThermIqTheme
+import com.thermiq.android.widget.ThermIqCookWidgetProvider
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,6 +91,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // Keep home-screen AppWidget fresh whenever live telemetry updates in foreground.
+                val liveSnap = uiState.snapshot
+                LaunchedEffect(liveSnap?.observed_at, unit) {
+                    if (liveSnap != null) {
+                        ThermIqCookWidgetProvider.updateFromSnapshot(this@MainActivity, liveSnap, unit)
+                    }
+                }
+
                 DashboardScreen(
                     state = uiState,
                     onUnitChange = vm::setUnit,
@@ -100,6 +109,7 @@ class MainActivity : ComponentActivity() {
                     onPlotEyeChartChange = vm::setPlotEyeChart,
                     onActiveCookOnlyChange = vm::setActiveCookOnly,
                     onAlertsEnabledChange = vm::setAlertsEnabled,
+                    onKeepScreenAwakeChange = vm::setKeepScreenAwake,
                     onDismissAlert = vm::dismissAlert,
                     onEnsureShaftHistory = vm::requestShaftHistoryWindow,
                     onStartAllOnHeat = vm::startAllProbesOnHeat,

@@ -30,6 +30,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
+import com.thermiq.android.model.CookMilestoneDto
 import com.thermiq.android.model.FOOD_PROFILE_OPTIONS
 import com.thermiq.android.model.ProbeInfo
 import com.thermiq.android.model.TemperatureUnit
@@ -38,7 +44,7 @@ import com.thermiq.android.model.displayValueToCelsius
 import com.thermiq.android.ui.theme.ThermIqColors
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ProbeTargetDialog(
     probe: ProbeInfo,
@@ -50,6 +56,9 @@ fun ProbeTargetDialog(
         targetTempC: Double?,
         targetAmbientC: Double?,
         applyCookerToAll: Boolean,
+        minAmbientC: Double?,
+        maxAmbientC: Double?,
+        milestones: List<CookMilestoneDto>,
     ) -> Unit,
 ) {
     var selectedFood by remember(probe.id) {
@@ -72,6 +81,13 @@ fun ProbeTargetDialog(
         mutableStateOf(initial)
     }
     var applyCookerToAll by remember(probe.id) { mutableStateOf(false) }
+    var minAmbText by remember(probe.id, unit) {
+        mutableStateOf(probe.min_ambient_c?.let { String.format(Locale.US, "%.0f", celsiusToDisplayValue(it, unit)) }.orEmpty())
+    }
+    var maxAmbText by remember(probe.id, unit) {
+        mutableStateOf(probe.max_ambient_c?.let { String.format(Locale.US, "%.0f", celsiusToDisplayValue(it, unit)) }.orEmpty())
+    }
+    var milestonesDraft by remember(probe.id) { mutableStateOf(probe.milestones) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -205,6 +221,93 @@ fun ProbeTargetDialog(
                     }
                 }
 
+                HorizontalDivider(color = ThermIqColors.BorderSubtle)
+                Text(
+                    text = "Cooker guardrails (flame-out / flare-up)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ThermIqColors.TextSecondary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = minAmbText,
+                        onValueChange = { minAmbText = it; errorText = null },
+                        label = { Text("Min (${unit.symbol})") },
+                        placeholder = { Text("Off") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = maxAmbText,
+                        onValueChange = { maxAmbText = it; errorText = null },
+                        label = { Text("Max (${unit.symbol})") },
+                        placeholder = { Text("Off") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                HorizontalDivider(color = ThermIqColors.BorderSubtle)
+                Text(
+                    text = "Milestones & checklist",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ThermIqColors.TextSecondary,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    AssistChip(
+                        onClick = {
+                            if (milestonesDraft.none { it.label == "Wrap" }) {
+                                milestonesDraft = milestonesDraft + CookMilestoneDto("wrap-${System.currentTimeMillis() % 10000}", "Wrap", "temp_c", 73.9)
+                            }
+                        },
+                        label = { Text("+ Wrap 165°F") },
+                    )
+                    AssistChip(
+                        onClick = {
+                            if (milestonesDraft.none { it.label == "Spritz" }) {
+                                milestonesDraft = milestonesDraft + CookMilestoneDto("spritz-${System.currentTimeMillis() % 10000}", "Spritz", "repeat_minutes", 45.0)
+                            }
+                        },
+                        label = { Text("+ Spritz q45m") },
+                    )
+                    AssistChip(
+                        onClick = {
+                            if (milestonesDraft.none { it.label == "Flip" }) {
+                                milestonesDraft = milestonesDraft + CookMilestoneDto("flip-${System.currentTimeMillis() % 10000}", "Flip", "elapsed_minutes", 15.0)
+                            }
+                        },
+                        label = { Text("+ Flip @15m") },
+                    )
+                }
+                milestonesDraft.forEach { ms ->
+                    val desc = when (ms.kind) {
+                        "temp_c" -> String.format(Locale.US, "%.0f%s", celsiusToDisplayValue(ms.value, unit), unit.symbol)
+                        "elapsed_minutes" -> "@${ms.value.toInt()}m"
+                        else -> "every ${ms.value.toInt()}m"
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "• ${ms.label} ($desc)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ThermIqColors.TextPrimary,
+                        )
+                        TextButton(onClick = { milestonesDraft = milestonesDraft.filterNot { it.id == ms.id } }) {
+                            Text("Remove")
+                        }
+                    }
+                }
+
                 errorText?.let {
                     Text(
                         text = it,
@@ -233,8 +336,35 @@ fun ProbeTargetDialog(
                         onError = { errorText = it },
                     ) ?: return@Button
 
+                    val minAmbC = parseOptionalTempC(
+                        raw = minAmbText,
+                        unit = unit,
+                        invalidMessage = "Enter a valid minimum cooker temperature.",
+                        rangeMessage = "Minimum cooker temperature out of range.",
+                        onError = { errorText = it },
+                    ) ?: return@Button
+                    val maxAmbC = parseOptionalTempC(
+                        raw = maxAmbText,
+                        unit = unit,
+                        invalidMessage = "Enter a valid maximum cooker temperature.",
+                        rangeMessage = "Maximum cooker temperature out of range.",
+                        onError = { errorText = it },
+                    ) ?: return@Button
+                    if (minAmbC.value != null && maxAmbC.value != null && minAmbC.value >= maxAmbC.value) {
+                        errorText = "Minimum cooker temperature must be below maximum."
+                        return@Button
+                    }
+
                     val foodSlug = selectedFood.id.takeUnless { it == "general" }
-                    onSave(foodSlug, targetC.value, cookerC.value, applyCookerToAll && probeCount > 1)
+                    onSave(
+                        foodSlug,
+                        targetC.value,
+                        cookerC.value,
+                        applyCookerToAll && probeCount > 1,
+                        minAmbC.value,
+                        maxAmbC.value,
+                        milestonesDraft,
+                    )
                 },
             ) {
                 Text("Save")

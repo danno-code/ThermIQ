@@ -18,6 +18,7 @@ class Food(BaseModel):
     name: Name
     x_mm: Coordinate
     y_mm: Coordinate
+    z_mm: Coordinate = 0
     width_mm: Size
     depth_mm: Size
     angle_deg: Angle
@@ -27,6 +28,7 @@ class ProbePlacement(BaseModel):
     probe_id: Name
     x_mm: Coordinate
     y_mm: Coordinate
+    z_mm: Coordinate = 0
     angle_deg: Angle
     insertion_mm: Size
 
@@ -54,6 +56,8 @@ class Layout(BaseModel):
         if len({probe.probe_id for probe in self.probes}) != len(self.probes):
             raise ValueError("Probe identifiers must be unique")
         for item in self.food:
+            if item.z_mm > self.height_mm + 1e-8:
+                raise ValueError(f"Elevation for {item.name} exceeds chamber height")
             angle = radians(item.angle_deg)
             for x in (-item.width_mm / 2, item.width_mm / 2):
                 for y in (-item.depth_mm / 2, item.depth_mm / 2):
@@ -61,6 +65,8 @@ class Layout(BaseModel):
                                          item.y_mm + x * sin(angle) + y * cos(angle)):
                         raise ValueError(f"Food footprint for {item.name} extends outside the chamber")
         for probe in self.probes:
+            if probe.z_mm > self.height_mm + 1e-8:
+                raise ValueError(f"Elevation for {probe.probe_id} exceeds chamber height")
             angle = radians(probe.angle_deg)
             end_x = probe.x_mm + probe.insertion_mm * cos(angle)
             end_y = probe.y_mm + probe.insertion_mm * sin(angle)

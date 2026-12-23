@@ -52,6 +52,18 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Maintains a low-bandwidth SSE push stream to the user's self-hosted ThermIQ server while an active cook is on heat so food-done and offline alerts fire with the screen off." />
         </service>
+
+        <receiver
+            android:name=".widget.ThermIqCookWidgetProvider"
+            android:exported="true"
+            android:label="ThermIQ Live Cook">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/thermiq_cook_widget_info" />
+        </receiver>
     </application>
 
 </manifest>

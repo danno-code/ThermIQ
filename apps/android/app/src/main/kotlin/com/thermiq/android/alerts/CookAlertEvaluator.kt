@@ -20,12 +20,20 @@ const val OFFLINE_ALERT_DELAY_MS: Long = 60_000L
 enum class CookAlertKind(val wireId: String) {
     HEADS_UP("heads_up"),
     TARGET_REACHED("target_reached"),
-    PROBE_OFFLINE("probe_offline");
+    PROBE_OFFLINE("probe_offline"),
+    PROBE_OVERHEAT("probe_overheat"),
+    AMBIENT_LOW("ambient_low"),
+    AMBIENT_HIGH("ambient_high"),
+    MILESTONE_REACHED("milestone_reached");
 
     companion object {
         fun fromWire(value: String?): CookAlertKind = when (value) {
             "target_reached" -> TARGET_REACHED
             "probe_offline" -> PROBE_OFFLINE
+            "probe_overheat" -> PROBE_OVERHEAT
+            "ambient_low" -> AMBIENT_LOW
+            "ambient_high" -> AMBIENT_HIGH
+            "milestone_reached" -> MILESTONE_REACHED
             else -> HEADS_UP
         }
     }
@@ -59,7 +67,11 @@ data class SseActiveProbeStatus(
     val name: String,
     val food_type: String? = null,
     val core_temp_c: Double? = null,
+    val ambient_temp_c: Double? = null,
+    val soc_temp_c: Double? = null,
     val target_temp_c: Double? = null,
+    val eta_seconds: Int? = null,
+    val progress_pct: Int? = null,
     val started_at: String,
     val phase: String = "on_heat",
     val resting_started_at: String? = null,

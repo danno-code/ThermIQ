@@ -7,6 +7,10 @@ function Chamber({ layout }: { layout: Layout }) {
   const width = layout.width_mm / scale
   const depth = layout.depth_mm / scale
   const height = layout.height_mm / scale
+  const elevatedRacks = [...new Set([
+    ...layout.food.map((f) => f.z_mm ?? 0),
+    ...layout.probes.map((p) => p.z_mm ?? 0),
+  ])].filter((z) => z > 0).sort((a, b) => a - b)
 
   return (
     <>
@@ -17,9 +21,17 @@ function Chamber({ layout }: { layout: Layout }) {
         <meshBasicMaterial color="#78919e" transparent opacity={0} depthWrite={false} />
         <Edges color="#89a4b4" threshold={layout.shape === 'cylindrical' ? 10 : 15} />
       </mesh>
+      {elevatedRacks.map((zMm) => (
+        <mesh key={`rack-${zMm}`} position={[0, zMm / scale, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          {layout.shape === 'cylindrical'
+            ? <circleGeometry args={[width / 2, 36]} />
+            : <planeGeometry args={[width, depth]} />}
+          <meshBasicMaterial color="#66e0ca" transparent opacity={0.12} depthWrite={false} side={2} />
+        </mesh>
+      ))}
       {layout.food.map((food) => (
         <mesh key={food.id}
-          position={[food.x_mm / scale - width / 2, 0.005, food.y_mm / scale - depth / 2]}
+          position={[food.x_mm / scale - width / 2, (food.z_mm ?? 0) / scale + 0.005, food.y_mm / scale - depth / 2]}
           rotation={[-Math.PI / 2, 0, -food.angle_deg * Math.PI / 180]}>
           <planeGeometry args={[food.width_mm / scale, food.depth_mm / scale]} />
           <meshBasicMaterial color="#b67959" side={2} />
@@ -29,9 +41,10 @@ function Chamber({ layout }: { layout: Layout }) {
         const angle = probe.angle_deg * Math.PI / 180
         const length = probe.insertion_mm / scale
         const x = probe.x_mm / scale - width / 2
+        const y = (probe.z_mm ?? 0) / scale + 0.012
         const z = probe.y_mm / scale - depth / 2
         return (
-          <group key={probe.probe_id} position={[x, 0.012, z]} rotation={[0, -angle, 0]}>
+          <group key={probe.probe_id} position={[x, y, z]} rotation={[0, -angle, 0]}>
             <mesh position={[length / 2, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
               <cylinderGeometry args={[0.005, 0.005, length, 8]} />
               <meshBasicMaterial color="#8de8d6" />

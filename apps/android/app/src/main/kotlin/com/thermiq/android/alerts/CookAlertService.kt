@@ -10,10 +10,13 @@ import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.thermiq.android.data.SharedPreferencesEndpointStore
+import com.thermiq.android.model.ProbePredictionPatch
 import com.thermiq.android.model.TemperatureUnit
 import com.thermiq.android.network.DiscoveryResult
 import com.thermiq.android.network.EndpointNormalizer
 import com.thermiq.android.network.ServerDiscoveryClient
+import com.thermiq.android.network.ThermIqApiClient
+import com.thermiq.android.widget.ThermIqCookWidgetProvider
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -68,6 +71,32 @@ class CookAlertService : Service() {
                 stopStream()
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_REST_ALL -> {
+                serviceScope.launch {
+                    val store = SharedPreferencesEndpointStore(applicationContext)
+                    val cfg = store.load()
+                    val internal = EndpointNormalizer.parseInternalHosts(cfg.internalHostsText)
+                    val discovered = discoveryClient.discover(internal, cfg.externalUrl)
+                    if (discovered is DiscoveryResult.Connected && !discovered.server.readOnly) {
+                        val api = ThermIqApiClient()
+                        try {
+                            val snap = api.fetchTelemetry(discovered.server.baseUrl)
+                            snap.probes
+                                .filter { it.prediction_started_at != null && it.resting_started_at == null }
+                                .forEach { probe ->
+                                    api.updateProbePrediction(
+                                        discovered.server,
+                                        probe.id,
+                                        ProbePredictionPatch(restNow = true),
+                                    )
+                                }
+                        } catch (_: Exception) {
+                            // Best-effort quick action
+                        }
+                    }
+                }
+                return START_STICKY
             }
         }
 
@@ -223,6 +252,7 @@ class CookAlertService : Service() {
                                     unit = unit,
                                 ),
                             )
+                            ThermIqCookWidgetProvider.updateFromSseStatus(applicationContext, status, unit)
                             val fired = CookAlertCoordinator.handleSseStatus(status, nowMs, unit)
                             fired.forEach { CookNotificationHelper.postCookAlert(applicationContext, it) }
                         }
@@ -257,6 +287,7 @@ class CookAlertService : Service() {
         private const val EXTRA_UNIT = "extra_unit"
         const val ACTION_STOP = "com.thermiq.android.alerts.STOP"
         const val ACTION_MUTE_ALERTS = "com.thermiq.android.alerts.MUTE"
+        const val ACTION_REST_ALL = "com.thermiq.android.alerts.REST_ALL"
 
         fun sync(
             context: Context,

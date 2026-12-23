@@ -155,3 +155,90 @@ dl .core { display: block; margin-bottom: 20px; }
 .eye-chart-ambient-bar { list-style: none; margin: 10px 0 0; padding: 8px 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; border: 1px solid #354656; border-radius: 8px; background: #141d26; font-size: 0.88rem; color: #d6e2ec; }
 .eye-chart-ambient-bar li { display: inline-flex; align-items: center; gap: 6px; }
 .eye-chart-legend-note { color: #8ea1b3; font-size: 0.8rem; margin-left: auto; }
+
+/* F2 Handle Overheat Badge */
+.handle-heat-banner {
+  margin: 0.45rem 0;
+  padding: 0.35rem 0.65rem;
+  border-radius: 0.45rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+.handle-heat-banner.heat-warm { background: #312c1d; border: 1px solid #8f7a3f; color: #fff2cc; }
+.handle-heat-banner.heat-warning { background: #3b281c; border: 1px solid #c97332; color: #ffd9b8; }
+.handle-heat-banner.heat-critical { background: #461e1a; border: 1px solid #e05245; color: #ffd9d6; }
+
+/* F1 / F5 Insight Pills */
+.insight-pill {
+  margin-top: 0.45rem;
+  padding: 0.35rem 0.6rem;
+  border-radius: 0.45rem;
+  background: #182734;
+  border: 1px solid #2c4356;
+  color: #cfe4f5;
+  font-size: 0.8rem;
+}
+.insight-pill.insight-pull-now { background: #214038; border-color: #66e0ca; color: #b9fff1; }
+.insight-pill.insight-rest { background: #312c1d; border-color: #8f7a3f; color: #fff2cc; }
+.insight-pill.insight-stall { background: #38291d; border-color: #c9863a; color: #ffe0bd; }
+
+/* F4 Pasteurization Meter */
+.pasteurize-row { margin-top: 0.45rem; display: grid; gap: 0.25rem; font-size: 0.78rem; color: #b1bfcd; }
+.pasteurize-label { display: flex; justify-content: space-between; align-items: center; }
+.pasteurize-done { color: #7ef2d9; }
+.pasteurize-track { height: 6px; border-radius: 999px; background: #141c24; border: 1px solid #2b3846; overflow: hidden; }
+.pasteurize-fill { height: 100%; background: linear-gradient(90deg, #ffbf85, #66e0ca); transition: width 0.3s ease; }
+.pasteurize-fill.done { background: #66e0ca; }
+
+/* F6 Thermal Cross-Section */
+.cross-section-wrap { margin: 0.6rem 0 0.2rem; padding: 0.45rem 0.55rem; background: #141d26; border: 1px solid #2b3846; border-radius: 0.55rem; }
+.cross-section-header { display: flex; justify-content: space-between; font-size: 0.75rem; color: #9eb0c2; margin-bottom: 0.2rem; }
+.cross-section-svg { display: block; height: auto; }
+
+/* F3 / F10 Guardrails & Milestones */
+.milestone-list { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.45rem; }
+.milestone-chip { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.2rem 0.5rem; border-radius: 999px; font-size: 0.76rem; background: #17232f; border: 1px solid #374655; color: #dce7f2; }
+.milestone-chip.done { background: #214038; border-color: #3f786d; color: #9ff4e3; }
+.milestone-remove { background: transparent; border: none; color: #9eb0c2; cursor: pointer; padding: 0 0.1rem; font-size: 0.9rem; line-height: 1; }
+.guardrails-drawer { margin-top: 0.45rem; }
+.guardrails-body { margin-top: 0.45rem; padding: 0.55rem; background: #141c24; border: 1px solid #2b3846; border-radius: 0.5rem; display: grid; gap: 0.45rem; }
+.guardrails-grid { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: flex-end; font-size: 0.78rem; }
+.guardrails-grid label { display: grid; gap: 0.15rem; color: #9eb0c2; }
+.guardrails-grid input { width: 5.5rem; background: #1b2530; color: #f2f5f8; border: 1px solid #374655; border-radius: 0.35rem; padding: 0.25rem 0.4rem; }
+.milestone-presets { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.milestone-add-row { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.milestone-add-row input, .milestone-add-row select { background: #1b2530; color: #f2f5f8; border: 1px solid #374655; border-radius: 0.35rem; padding: 0.25rem 0.4rem; font-size: 0.78rem; }
+.milestone-add-row input[type="text"] { flex: 1; min-width: 5.5rem; }
+.milestone-add-row input[type="number"] { width: 4.5rem; }
+
+/* F9 Party Board & QR Share */
+.modal-backdrop { position: fixed; inset: 0; background: rgba(7, 11, 16, 0.78); display: flex; align-items: center; justify-content: center; padding: 1rem; z-index: 120; }
+.modal-card { width: 100%; max-width: 400px; background: #1b2530; border: 1px solid #374655; border-radius: 1rem; padding: 1.1rem; display: grid; gap: 0.75rem; }
+.modal-header { display: flex; justify-content: space-between; align-items: center; }
+.modal-header h2 { margin: 0; font-size: 1.15rem; }
+.party-qr-box { display: flex; justify-content: center; padding: 0.5rem 0; }
+.party-qr-url { display: block; padding: 0.45rem 0.6rem; border-radius: 0.45rem; background: #121820; border: 1px solid #2b3846; color: #9ff4e3; font-size: 0.78rem; word-break: break-all; text-align: center; }
+
+.party-board { display: grid; gap: 1rem; padding: 0.5rem 0 2rem; }
+.party-board-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 0.75rem; }
+.party-board-header h1 { margin: 0.25rem 0 0; font-size: 2rem; }
+.party-pill { display: inline-block; padding: 0.2rem 0.6rem; border-radius: 999px; background: #294941; border: 1px solid #3f786d; color: #9ff4e3; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.06em; }
+.party-sim-badge { margin: 0.35rem 0 0; color: #fff2cc; font-size: 0.82rem; font-weight: 600; }
+.party-board-actions { display: flex; gap: 0.45rem; }
+.party-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; }
+.party-card { background: #1b2530; border: 1px solid #374655; border-radius: 1rem; padding: 1.25rem; display: grid; gap: 0.65rem; }
+.party-card.party-ready { border-color: #66e0ca; box-shadow: 0 0 0 1px #66e0ca44; }
+.party-card-top { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+.party-card-top h2 { margin: 0; font-size: 1.25rem; }
+.party-status { padding: 0.2rem 0.55rem; border-radius: 999px; background: #22303e; color: #9ff4e3; font-size: 0.8rem; font-weight: 600; }
+.party-status.ready { background: #294941; color: #9ff4e3; }
+.party-status.resting { background: #312c1d; color: #fff2cc; }
+.party-temp { font-size: 3rem; font-weight: 800; color: #ffbf85; line-height: 1.05; }
+.party-progress-track { height: 10px; border-radius: 999px; background: #121820; overflow: hidden; }
+.party-progress-fill { height: 100%; background: linear-gradient(90deg, #ffbf85, #66e0ca); }
+.party-target { font-size: 0.9rem; color: #b1bfcd; }
+
+/* F12 Kitchen Tablet Mode */
+main.tablet-mode { max-width: none; padding: 1.25rem 1.75rem; }
+main.tablet-mode .probes { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+main.tablet-mode .core dd { font-size: 2.5rem; }

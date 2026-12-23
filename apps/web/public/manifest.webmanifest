@@ -1,0 +1,17 @@
+{
+  "name": "ThermIQ",
+  "short_name": "ThermIQ",
+  "description": "Self-hosted spatial cooking telemetry, ETAs, and multi-probe alerts.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#121820",
+  "theme_color": "#121820",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

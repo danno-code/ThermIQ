@@ -144,16 +144,23 @@ export default function EquipmentEditor({ probeIds, probeNames, profiles, onSave
             {'name' in selected && <label>Food name <input value={selected.name} required maxLength={100}
               onChange={(event) => updatePlacement({ name: event.target.value })} /></label>}
             {([
-              ['x_mm', 'X (mm)', 0], ['y_mm', 'Y (mm)', 0], ['angle_deg', 'Angle (°)', 0],
+              ['x_mm', 'X (mm)', 0], ['y_mm', 'Y (mm)', 0], ['z_mm', 'Rack Z (mm)', 0], ['angle_deg', 'Angle (°)', 0],
               ...('name' in selected ? [['width_mm', 'Food width (mm)', 1], ['depth_mm', 'Food depth (mm)', 1]] as const
                 : [['insertion_mm', 'Insertion depth (mm)', 1]] as const),
             ] as const).map(([key, title, min]) => (
               <label key={key}>{title}
-                <input type="number" required step="any" min={min} max={key === 'angle_deg' ? 359.999 : 10000}
-                  value={key in selected ? (selected as unknown as Record<string, number>)[key] : 0}
+                <input type="number" required step="any" min={min} max={key === 'angle_deg' ? 359.999 : key === 'z_mm' ? draft.height_mm : 10000}
+                  value={key in selected ? ((selected as unknown as Record<string, number>)[key] ?? 0) : 0}
                   onChange={(event) => updatePlacement({ [key]: Number(event.target.value) })} />
               </label>
             ))}
+            <div className="session-controls">
+              {[0, Math.min(120, Math.round(draft.height_mm)), Math.min(240, Math.round(draft.height_mm))].map((z, idx) => (
+                <button key={`${idx}-${z}`} type="button" className="compact-btn" onClick={() => updatePlacement({ z_mm: z })}>
+                  {idx === 0 ? 'Lower' : idx === 1 ? 'Mid' : 'Upper'} ({z}mm)
+                </button>
+              ))}
+            </div>
             <button type="button" onClick={() => {
               if (selection.kind === 'food') update({ food: draft.food.filter((_, index) => index !== selection.index) })
               else update({ probes: draft.probes.filter((_, index) => index !== selection.index) })

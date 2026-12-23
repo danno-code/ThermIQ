@@ -1,11 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import type { ProbeCookInsights } from './cookIntelligence.ts'
+import { formatMinutesCompact } from './cookIntelligence.ts'
 import { FOOD_CATEGORIES, FOOD_PROFILES, getFoodProfile, type FoodTypeId } from './foodProfiles.ts'
 import {
   celsiusToDisplay, displayThicknessToMm, displayToCelsius,
   formatPredictionSummary, formatThicknessEstimate, mmToDisplayThickness,
   type ProbePlacementWarning, type ProbePrediction, type ShaftSensorStatus,
 } from './prediction.ts'
-import type { ProbeInfo, Unit } from './telemetry.ts'
+import type { CookMilestone, ProbeInfo, Unit } from './telemetry.ts'
 
 function placementDismissStorageKey(
   probeId: string,
@@ -41,6 +43,9 @@ export type ProbePredictionPayload = {
   start_now?: boolean
   resting_started_at?: string | null
   rest_now?: boolean
+  min_ambient_c?: number | null
+  max_ambient_c?: number | null
+  milestones?: CookMilestone[] | null
 }
 
 function formatTempInput(tempC: number | null | undefined, unit: Unit): string {
@@ -73,6 +78,7 @@ export default function ProbePredictionControl({
   unit,
   readOnly,
   prediction,
+  insights,
   probeCount = 1,
   onUpdate,
   onUpdateAllCooker,
@@ -81,6 +87,7 @@ export default function ProbePredictionControl({
   unit: Unit
   readOnly: boolean
   prediction?: ProbePrediction
+  insights?: ProbeCookInsights
   probeCount?: number
   onUpdate: (probeId: string, payload: ProbePredictionPayload) => Promise<void>
   onUpdateAllCooker?: (targetAmbientC: number | null) => Promise<void>
@@ -95,8 +102,19 @@ export default function ProbePredictionControl({
   const [editingThickness, setEditingThickness] = useState(false)
   const [dismissedDetectedMs, setDismissedDetectedMs] = useState<number | null>(null)
   const [dismissedWarnings, setDismissedWarnings] = useState<Record<string, boolean>>({})
+  const [showGuardrails, setShowGuardrails] = useState(false)
+  const [minAmbDraft, setMinAmbDraft] = useState(() => formatTempInput(probe.min_ambient_c, unit))
+  const [maxAmbDraft, setMaxAmbDraft] = useState(() => formatTempInput(probe.max_ambient_c, unit))
+  const [msLabelDraft, setMsLabelDraft] = useState('')
+  const [msKindDraft, setMsKindDraft] = useState<CookMilestone['kind']>('temp_c')
+  const [msValueDraft, setMsValueDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+
+  useEffect(() => {
+    setMinAmbDraft(formatTempInput(probe.min_ambient_c, unit))
+    setMaxAmbDraft(formatTempInput(probe.max_ambient_c, unit))
+  }, [probe.min_ambient_c, probe.max_ambient_c, unit])
 
   useEffect(() => {
     if (!editingTarget) {
@@ -883,6 +901,190 @@ export default function ProbePredictionControl({
         <p className={readoutClass} role="status">
           {prediction?.state === 'estimated' ? `ETA ${readout}` : readout}
         </p>
+      )}
+
+      {/* F1: Carryover Peak & "Pull Now" Advisor */}
+      {insights?.carryover && hasStarted && (
+        insights.carryover.phase === 'resting' ? (
+          <div className="insight-pill insight-rest">
+            {insights.carryover.peaked
+              ? `Rest peak: ${celsiusToDisplay(insights.carryover.observedPeakTempC ?? insights.carryover.estPeakTempC, unit)}°${unit} (peaked)`
+              : `Est. rest peak: ${celsiusToDisplay(insights.carryover.estPeakTempC, unit)}°${unit} (~${formatMinutesCompact((insights.carryover.estTimeToPeakMs ?? 0) / 60_000)})`}
+          </div>
+        ) : insights.carryover.pullNow ? (
+          <div className="insight-pill insight-pull-now" role="status">
+            <strong>Pull now!</strong> Est. rest peak {celsiusToDisplay(insights.carryover.estPeakTempC, unit)}°{unit} (+{Math.round(insights.carryover.estRiseC * (unit === 'F' ? 1.8 : 1))}°{unit} carryover)
+          </div>
+        ) : insights.carryover.estRiseC >= 0.8 && insights.carryover.recommendedPullTempC !== null ? (
+          <div className="insight-pill">
+            Pull at {celsiusToDisplay(insights.carryover.recommendedPullTempC, unit)}°{unit} → est. {celsiusToDisplay(probe.target_temp_c ?? insights.carryover.estPeakTempC, unit)}°{unit} peak
+          </div>
+        ) : null
+      )}
+
+      {/* F4: USDA Pasteurization Meter */}
+      {insights?.pasteurization && hasStarted && (
+        <div className="pasteurize-row">
+          <div className="pasteurize-label">
+            <span>{insights.pasteurization.standardLabel}</span>
+            <strong className={insights.pasteurization.pasteurized ? 'pasteurize-done' : ''}>
+              {insights.pasteurization.pasteurized ? '100% Safe' : `${Math.round(insights.pasteurization.percent)}%`}
+            </strong>
+          </div>
+          <div className="pasteurize-track">
+            <div
+              className={`pasteurize-fill${insights.pasteurization.pasteurized ? ' done' : ''}`}
+              style={{ width: `${Math.min(100, Math.round(insights.pasteurization.percent))}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* F5: BBQ Stall Detector & Wrap Advisor */}
+      {insights?.stall?.active && (
+        <div className="insight-pill insight-stall" role="status">
+          <strong>Stall detected</strong> · Consider wrapping
+          {insights.stall.timeSavedMin !== null && ` (saves ~${formatMinutesCompact(insights.stall.timeSavedMin)})`}
+        </div>
+      )}
+
+      {/* F3 + F10: Cooker Guardrails & Custom Milestones Checklist */}
+      {(probe.milestones && probe.milestones.length > 0) && (
+        <div className="milestone-list">
+          {probe.milestones.map((ms) => {
+            const elapsedMin = probe.prediction_started_at
+              ? Math.max(0, (Date.now() - Date.parse(probe.prediction_started_at)) / 60_000)
+              : 0
+            const coreNow = prediction?.currentCoreC ?? null
+            const done = (ms.kind === 'temp_c' && coreNow !== null && coreNow >= ms.value)
+              || (ms.kind === 'elapsed_minutes' && elapsedMin >= ms.value)
+            const desc = ms.kind === 'temp_c'
+              ? `${celsiusToDisplay(ms.value, unit)}°${unit}`
+              : ms.kind === 'elapsed_minutes'
+                ? `@${Math.round(ms.value)}m`
+                : `q${Math.round(ms.value)}m`
+            return (
+              <span key={ms.id} className={`milestone-chip${done ? ' done' : ''}`}>
+                {done ? '✓ ' : ''}{ms.label} ({desc})
+                {!readOnly && (
+                  <button
+                    type="button"
+                    aria-label={`Remove milestone ${ms.label}`}
+                    className="milestone-remove"
+                    onClick={() => {
+                      const next = (probe.milestones ?? []).filter((item) => item.id !== ms.id)
+                      void onUpdate(probe.id, { milestones: next })
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
+              </span>
+            )
+          })}
+        </div>
+      )}
+
+      {!readOnly && (
+        <div className="guardrails-drawer">
+          <button
+            type="button"
+            className="compact-btn"
+            onClick={() => setShowGuardrails((v) => !v)}
+          >
+            {showGuardrails ? 'Hide guardrails & checklist' : 'Guardrails & checklist'}
+          </button>
+          {showGuardrails && (
+            <div className="guardrails-body">
+              <div className="guardrails-grid">
+                <label>Min cooker (°{unit})
+                  <input
+                    type="number"
+                    placeholder="Off"
+                    value={minAmbDraft}
+                    onChange={(e) => setMinAmbDraft(e.target.value)}
+                  />
+                </label>
+                <label>Max cooker (°{unit})
+                  <input
+                    type="number"
+                    placeholder="Off"
+                    value={maxAmbDraft}
+                    onChange={(e) => setMaxAmbDraft(e.target.value)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="compact-btn"
+                  disabled={busy}
+                  onClick={() => {
+                    const minVal = minAmbDraft.trim() === '' ? null : displayToCelsius(Number(minAmbDraft), unit)
+                    const maxVal = maxAmbDraft.trim() === '' ? null : displayToCelsius(Number(maxAmbDraft), unit)
+                    setBusy(true)
+                    setError('')
+                    void onUpdate(probe.id, { min_ambient_c: minVal, max_ambient_c: maxVal })
+                      .catch((err) => setError(err instanceof Error ? err.message : 'Could not save guardrails'))
+                      .finally(() => setBusy(false))
+                  }}
+                >
+                  Save bounds
+                </button>
+              </div>
+              <div className="milestone-presets">
+                <button type="button" className="compact-btn" onClick={() => {
+                  const next: CookMilestone[] = [...(probe.milestones ?? []), { id: `wrap-${Date.now() % 10000}`, label: 'Wrap', kind: 'temp_c', value: 73.9 }]
+                  void onUpdate(probe.id, { milestones: next })
+                }}>+ Wrap 165°F</button>
+                <button type="button" className="compact-btn" onClick={() => {
+                  const next: CookMilestone[] = [...(probe.milestones ?? []), { id: `spritz-${Date.now() % 10000}`, label: 'Spritz', kind: 'repeat_minutes', value: 45 }]
+                  void onUpdate(probe.id, { milestones: next })
+                }}>+ Spritz q45m</button>
+                <button type="button" className="compact-btn" onClick={() => {
+                  const next: CookMilestone[] = [...(probe.milestones ?? []), { id: `flip-${Date.now() % 10000}`, label: 'Flip', kind: 'elapsed_minutes', value: 15 }]
+                  void onUpdate(probe.id, { milestones: next })
+                }}>+ Flip @15m</button>
+              </div>
+              <div className="milestone-add-row">
+                <input
+                  type="text"
+                  placeholder="Label"
+                  value={msLabelDraft}
+                  onChange={(e) => setMsLabelDraft(e.target.value)}
+                />
+                <select value={msKindDraft} onChange={(e) => setMsKindDraft(e.target.value as CookMilestone['kind'])}>
+                  <option value="temp_c">Temp (°{unit})</option>
+                  <option value="elapsed_minutes">After (min)</option>
+                  <option value="repeat_minutes">Every (min)</option>
+                </select>
+                <input
+                  type="number"
+                  placeholder={msKindDraft === 'temp_c' ? `°${unit}` : 'min'}
+                  value={msValueDraft}
+                  onChange={(e) => setMsValueDraft(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="compact-btn"
+                  disabled={!msLabelDraft.trim() || !msValueDraft.trim()}
+                  onClick={() => {
+                    const num = Number(msValueDraft)
+                    if (!Number.isFinite(num)) return
+                    const val = msKindDraft === 'temp_c' ? displayToCelsius(num, unit) : num
+                    const next: CookMilestone[] = [
+                      ...(probe.milestones ?? []),
+                      { id: `ms-${Date.now() % 100000}`, label: msLabelDraft.trim(), kind: msKindDraft, value: Math.round(val * 100) / 100 },
+                    ]
+                    setMsLabelDraft('')
+                    setMsValueDraft('')
+                    void onUpdate(probe.id, { milestones: next })
+                  }}
+                >
+                  Add
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       )}
       {error && <p className="probe-prediction-error" role="alert">{error}</p>}
     </div>

@@ -19,6 +19,7 @@ data class EndpointConfig(
     val plotEyeChart: Boolean = false,
     val activeCookOnly: Boolean = true,
     val alertsEnabled: Boolean = true,
+    val keepScreenAwake: Boolean = false,
 )
 
 interface EndpointSettingsRepository {
@@ -74,6 +75,7 @@ class SharedPreferencesEndpointStore(
         val plotEyeChart = enableEyeChartModes && prefs.getBoolean(KEY_PLOT_EYE_CHART, false)
         val activeCookOnly = prefs.getBoolean(KEY_ACTIVE_COOK_ONLY, true)
         val alertsEnabled = prefs.getBoolean(KEY_ALERTS_ENABLED, true)
+        val keepScreenAwake = prefs.getBoolean(KEY_KEEP_SCREEN_AWAKE, false)
 
         val unit = when (storedUnit) {
             TemperatureUnit.C.name -> TemperatureUnit.C
@@ -92,6 +94,7 @@ class SharedPreferencesEndpointStore(
             plotEyeChart = plotEyeChart,
             activeCookOnly = activeCookOnly,
             alertsEnabled = alertsEnabled,
+            keepScreenAwake = keepScreenAwake,
         )
     }
 
@@ -108,6 +111,7 @@ class SharedPreferencesEndpointStore(
             .putBoolean(KEY_PLOT_EYE_CHART, config.enableEyeChartModes && config.plotEyeChart)
             .putBoolean(KEY_ACTIVE_COOK_ONLY, config.activeCookOnly)
             .putBoolean(KEY_ALERTS_ENABLED, config.alertsEnabled)
+            .putBoolean(KEY_KEEP_SCREEN_AWAKE, config.keepScreenAwake)
             .apply()
     }
 
@@ -124,5 +128,6 @@ class SharedPreferencesEndpointStore(
         private const val KEY_PLOT_EYE_CHART = "plot_eye_chart"
         private const val KEY_ACTIVE_COOK_ONLY = "active_cook_only"
         private const val KEY_ALERTS_ENABLED = "alerts_enabled"
+        private const val KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
     }
 }

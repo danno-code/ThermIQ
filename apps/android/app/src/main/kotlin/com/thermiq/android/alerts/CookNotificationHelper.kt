@@ -71,7 +71,7 @@ object CookNotificationHelper {
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ALERTS_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setSmallIcon(R.drawable.ic_stat_thermiq)
             .setContentTitle("ThermIQ · ${event.title}")
             .setContentText(event.body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(event.body))
@@ -113,33 +113,60 @@ object CookNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val restAllIntent = Intent(context, CookAlertService::class.java).apply {
+            action = CookAlertService.ACTION_REST_ALL
+        }
+        val restAllPending = PendingIntent.getService(
+            context,
+            MONITOR_NOTIFICATION_ID + 2,
+            restAllIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val probeLines = status?.active_probes?.map { probe ->
+            val core = probe.core_temp_c?.let {
+                String.format(Locale.US, "%.1f%s", celsiusToDisplayValue(it, unit), unit.symbol)
+            } ?: "—"
+            val etaPart = when {
+                probe.reached -> "Ready!"
+                probe.phase == "resting" -> "Resting"
+                probe.eta_seconds != null && probe.eta_seconds > 0 -> {
+                    val m = (probe.eta_seconds + 59) / 60
+                    if (m < 60) "~${m}m left" else "~${m / 60}h ${m % 60}m"
+                }
+                else -> "On heat"
+            }
+            val targetPart = probe.target_temp_c?.let {
+                " / " + String.format(Locale.US, "%.0f%s", celsiusToDisplayValue(it, unit), unit.symbol)
+            }.orEmpty()
+            "${probe.name}: $core$targetPart · $etaPart"
+        }.orEmpty()
+
         val summaryText = when {
             connecting -> "Connecting to ThermIQ alert stream…"
-            status == null || status.active_probes.isEmpty() -> "Listening for cook alerts"
-            else -> status.active_probes.joinToString(" · ") { probe ->
-                val core = probe.core_temp_c?.let {
-                    String.format(Locale.US, "%.1f%s", celsiusToDisplayValue(it, unit), unit.symbol)
-                } ?: "—"
-                if (probe.phase == "resting") {
-                    "${probe.name}: Resting · $core"
-                } else {
-                    val target = probe.target_temp_c?.let {
-                        " → " + String.format(Locale.US, "%.0f%s", celsiusToDisplayValue(it, unit), unit.symbol)
-                    }.orEmpty()
-                    "${probe.name}: $core$target"
-                }
-            }
+            probeLines.isEmpty() -> "Listening for cook alerts"
+            else -> probeLines.joinToString(" · ")
         }
+        val avgProgress = status?.active_probes?.mapNotNull { it.progress_pct }?.takeIf { it.isNotEmpty() }?.average()?.toInt()
+        val hasOnHeat = status?.active_probes?.any { it.phase == "on_heat" } == true
 
         val simPrefix = if (status?.simulated == true) "SIM · " else ""
-        return NotificationCompat.Builder(context, CHANNEL_MONITOR_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
+        val builder = NotificationCompat.Builder(context, CHANNEL_MONITOR_ID)
+            .setSmallIcon(R.drawable.ic_stat_thermiq)
             .setContentTitle("${simPrefix}ThermIQ monitoring active cook")
             .setContentText(summaryText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(if (probeLines.isNotEmpty()) probeLines.joinToString("\n") else summaryText))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openPending)
             .addAction(0, "Mute alerts", mutePending)
-            .build()
+
+        if (avgProgress != null) {
+            builder.setProgress(100, avgProgress.coerceIn(0, 100), false)
+        }
+        if (hasOnHeat) {
+            builder.addAction(0, "Rest all", restAllPending)
+        }
+        return builder.build()
     }
 }

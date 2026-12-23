@@ -25,10 +25,19 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import com.thermiq.android.alerts.CookAlertEvent
 import com.thermiq.android.alerts.CookAlertKind
+import com.thermiq.android.model.CookMilestoneDto
+import com.thermiq.android.model.parseUtcInstant
+import com.thermiq.android.prediction.HandleHeatLevel
+import com.thermiq.android.prediction.ProbeCookInsights
+import com.thermiq.android.prediction.computeProbeCookInsights
+import com.thermiq.android.prediction.formatMinutesCompact
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -93,6 +102,7 @@ fun DashboardScreen(
     onPlotEyeChartChange: (Boolean) -> Unit,
     onActiveCookOnlyChange: (Boolean) -> Unit,
     onAlertsEnabledChange: (Boolean) -> Unit,
+    onKeepScreenAwakeChange: (Boolean) -> Unit,
     onDismissAlert: (String) -> Unit,
     onEnsureShaftHistory: (Int) -> Unit,
     onStartAllOnHeat: () -> Unit,
@@ -110,6 +120,9 @@ fun DashboardScreen(
         targetTempC: Double?,
         targetAmbientC: Double?,
         applyCookerToAll: Boolean,
+        minAmbientC: Double?,
+        maxAmbientC: Double?,
+        milestones: List<CookMilestoneDto>,
     ) -> Unit,
     onStartProbeOnHeat: (String) -> Unit,
     onRestProbe: (String) -> Unit,
@@ -120,10 +133,17 @@ fun DashboardScreen(
 ) {
     var showSettings by remember { mutableStateOf(false) }
     var showTravelProvisioning by remember { mutableStateOf(false) }
+    var showPartyShare by remember { mutableStateOf(false) }
     var targetProbe by remember { mutableStateOf<ProbeInfo?>(null) }
     var renameProbe by remember { mutableStateOf<ProbeInfo?>(null) }
     var sensorPlotProbeId by remember { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val view = LocalView.current
+    val isTablet = LocalConfiguration.current.screenWidthDp >= 600
+
+    LaunchedEffect(state.endpointConfig.keepScreenAwake) {
+        view.keepScreenOn = state.endpointConfig.keepScreenAwake
+    }
 
     LaunchedEffect(state.actionFeedback) {
         val message = state.actionFeedback ?: return@LaunchedEffect
@@ -148,6 +168,7 @@ fun DashboardScreen(
                     alertsEnabled = state.alertsEnabled,
                     onUnitChange = onUnitChange,
                     onToggleAlerts = { onAlertsEnabledChange(!state.alertsEnabled) },
+                    onOpenPartyShare = { showPartyShare = true },
                     onOpenSettings = { showSettings = true },
                 )
             }
@@ -318,9 +339,27 @@ fun DashboardScreen(
                         )
                     }
                 } else {
-                    snapshot.probes.forEachIndexed { idx, probe ->
+                    val mergedHistory = (state.serverHistorySnapshots + state.rollingHistory)
+                    val renderProbe: @Composable (Int, ProbeInfo, Modifier) -> Unit = { idx, probe, mod ->
                         val probeReadings = snapshot.readings.filter { it.probe_id == probe.id }
-                        item(key = "probe_${probe.id}") {
+                        val pred = state.predictionsByProbe[probe.id]
+                        val startedMs = probe.prediction_started_at?.let { parseUtcInstant(it)?.toEpochMilli() }
+                        val restingMs = probe.resting_started_at?.let { parseUtcInstant(it)?.toEpochMilli() }
+                        val isResting = isProbeResting(probe) || (startedMs != null && pred?.state == ProbePredictionStatus.RESTING)
+                        val insights = computeProbeCookInsights(
+                            probeReadings = probeReadings,
+                            historySnapshots = mergedHistory,
+                            probeId = probe.id,
+                            foodType = probe.food_type,
+                            targetTempC = probe.target_temp_c,
+                            knownThicknessMm = probe.known_thickness_mm,
+                            startedAtMs = startedMs,
+                            restingStartedAtMs = restingMs,
+                            isResting = isResting,
+                            predictedRemainingMs = pred?.remainingMs,
+                            submergedShaftCount = pred?.submergedShaftCount ?: 0,
+                        )
+                        Box(modifier = mod) {
                             ProbeCard(
                                 probe = probe,
                                 readings = probeReadings,
@@ -330,7 +369,8 @@ fun DashboardScreen(
                                 debugMode = state.debugMode,
                                 collapsed = probe.id in state.collapsedProbeIds,
                                 actionBusy = state.isActionBusy,
-                                prediction = state.predictionsByProbe[probe.id],
+                                prediction = pred,
+                                insights = insights,
                                 onToggleCollapsed = { onToggleProbeCollapsed(probe.id) },
                                 onEditTarget = { targetProbe = probe },
                                 onStartOnHeat = { onStartProbeOnHeat(probe.id) },
@@ -340,6 +380,31 @@ fun DashboardScreen(
                                 onOpenSensorPlot = { sensorPlotProbeId = probe.id },
                                 onRename = { renameProbe = probe },
                             )
+                        }
+                    }
+
+                    if (isTablet && snapshot.probes.size > 1) {
+                        val pairs = snapshot.probes.withIndex().toList().chunked(2)
+                        pairs.forEachIndexed { rowIdx, pair ->
+                            item(key = "probe_row_$rowIdx") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    pair.forEach { (idx, probe) ->
+                                        renderProbe(idx, probe, Modifier.weight(1f))
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        snapshot.probes.forEachIndexed { idx, probe ->
+                            item(key = "probe_${probe.id}") {
+                                renderProbe(idx, probe, Modifier.fillMaxWidth())
+                            }
                         }
                     }
                 }
@@ -401,9 +466,14 @@ fun DashboardScreen(
             onDebugModeChange = onDebugModeChange,
             onEnableEyeChartModesChange = onEnableEyeChartModesChange,
             onAlertsEnabledChange = onAlertsEnabledChange,
+            onKeepScreenAwakeChange = onKeepScreenAwakeChange,
             onOpenTravelProvisioning = {
                 showSettings = false
                 showTravelProvisioning = true
+            },
+            onOpenPartyShare = {
+                showSettings = false
+                showPartyShare = true
             },
             onSave = { internalText, externalText ->
                 showSettings = false
@@ -413,6 +483,13 @@ fun DashboardScreen(
                 showSettings = false
                 onResetEndpoints()
             },
+        )
+    }
+
+    if (showPartyShare) {
+        PartyShareSheet(
+            externalUrl = state.endpointConfig.externalUrl,
+            onDismiss = { showPartyShare = false },
         )
     }
 
@@ -428,9 +505,9 @@ fun DashboardScreen(
             probeCount = state.snapshot?.probes?.size ?: 1,
             unit = state.endpointConfig.unit,
             onDismiss = { targetProbe = null },
-            onSave = { foodType, targetTempC, targetAmbientC, applyCookerToAll ->
+            onSave = { foodType, targetTempC, targetAmbientC, applyCookerToAll, minAmbientC, maxAmbientC, milestones ->
                 targetProbe = null
-                onUpdateProbeTarget(probe.id, foodType, targetTempC, targetAmbientC, applyCookerToAll)
+                onUpdateProbeTarget(probe.id, foodType, targetTempC, targetAmbientC, applyCookerToAll, minAmbientC, maxAmbientC, milestones)
             },
         )
     }
@@ -470,6 +547,7 @@ private fun TopBar(
     alertsEnabled: Boolean,
     onUnitChange: (TemperatureUnit) -> Unit,
     onToggleAlerts: () -> Unit,
+    onOpenPartyShare: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     Row(
@@ -491,11 +569,22 @@ private fun TopBar(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             IconButton(
+                onClick = onOpenPartyShare,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.QrCode2,
+                    contentDescription = "Share Party Board QR",
+                    tint = ThermIqColors.TextSecondary,
+                )
+            }
+
+            IconButton(
                 onClick = onToggleAlerts,
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier.size(36.dp),
             ) {
                 Icon(
                     imageVector = if (alertsEnabled) Icons.Outlined.NotificationsActive else Icons.Outlined.NotificationsOff,
@@ -553,8 +642,10 @@ private fun CookAlertBannerCard(
 ) {
     val (bg, border, textColor) = when (event.kind) {
         CookAlertKind.TARGET_REACHED -> Triple(ThermIqColors.TealContainer, ThermIqColors.TealBorder, ThermIqColors.TealText)
-        CookAlertKind.HEADS_UP -> Triple(ThermIqColors.AmberBg, ThermIqColors.AmberBorder, ThermIqColors.AmberText)
-        CookAlertKind.PROBE_OFFLINE -> Triple(ThermIqColors.ErrorBg, ThermIqColors.ErrorBorder, ThermIqColors.ErrorText)
+        CookAlertKind.HEADS_UP, CookAlertKind.AMBIENT_LOW, CookAlertKind.MILESTONE_REACHED ->
+            Triple(ThermIqColors.AmberBg, ThermIqColors.AmberBorder, ThermIqColors.AmberText)
+        CookAlertKind.PROBE_OFFLINE, CookAlertKind.PROBE_OVERHEAT, CookAlertKind.AMBIENT_HIGH ->
+            Triple(ThermIqColors.ErrorBg, ThermIqColors.ErrorBorder, ThermIqColors.ErrorText)
     }
     Surface(
         color = bg,
@@ -715,6 +806,7 @@ private fun ProbeCard(
     collapsed: Boolean,
     actionBusy: Boolean,
     prediction: ProbePrediction?,
+    insights: ProbeCookInsights,
     onToggleCollapsed: () -> Unit,
     onEditTarget: () -> Unit,
     onStartOnHeat: () -> Unit,
@@ -922,6 +1014,22 @@ private fun ProbeCard(
                     }
                 }
 
+                // F2: Handle Overheat Warning (shown even when collapsed if warning/critical)
+                insights.handleHeat?.let { heat ->
+                    if (heat.level == HandleHeatLevel.CRITICAL || heat.level == HandleHeatLevel.WARNING || (!collapsed && heat.level == HandleHeatLevel.WARM)) {
+                        val (hBg, hBorder, hText) = when (heat.level) {
+                            HandleHeatLevel.CRITICAL -> Triple(ThermIqColors.ErrorBg, ThermIqColors.ErrorBorder, ThermIqColors.ErrorText)
+                            else -> Triple(ThermIqColors.AmberBg, ThermIqColors.AmberBorder, ThermIqColors.AmberText)
+                        }
+                        val msg = when (heat.level) {
+                            HandleHeatLevel.CRITICAL -> "CRITICAL handle temp: ${formatTemperature(heat.tempC, "valid", unit)} — pull from flame!"
+                            HandleHeatLevel.WARNING -> "Handle hot: ${formatTemperature(heat.tempC, "valid", unit)}"
+                            else -> "Handle warm: ${formatTemperature(heat.tempC, "valid", unit)}"
+                        }
+                        BannerCard(background = hBg, border = hBorder, textColor = hText, text = msg)
+                    }
+                }
+
                 // Expanded details
                 if (!collapsed) {
                     if (debugMode) {
@@ -957,6 +1065,90 @@ private fun ProbeCard(
                     }
 
                     HorizontalDivider(color = ThermIqColors.BorderSubtle)
+
+                    // F6: 1D Radial Meat Cross-Section Cutaway
+                    ProbeCrossSectionBar(section = insights.crossSection, unit = unit)
+
+                    // F1: Carryover Peak & Pull-Now Advisor
+                    insights.carryover?.takeIf { onHeat }?.let { co ->
+                        if (co.isResting) {
+                            val peakLabel = formatTargetTemperature(co.observedPeakTempC ?: co.estPeakTempC, unit)
+                            val text = if (co.peaked) {
+                                "Rest peak: $peakLabel (peaked)"
+                            } else {
+                                "Est. rest peak: ${formatTargetTemperature(co.estPeakTempC, unit)} (~${formatMinutesCompact(((co.estTimeToPeakMs ?: 0L) / 60_000L).toInt())})"
+                            }
+                            BannerCard(ThermIqColors.AmberBg, ThermIqColors.AmberBorder, ThermIqColors.AmberText, text)
+                        } else if (co.pullNow) {
+                            BannerCard(
+                                ThermIqColors.TealContainer,
+                                ThermIqColors.TealBorder,
+                                ThermIqColors.TealText,
+                                "Pull now! Est. rest peak ${formatTargetTemperature(co.estPeakTempC, unit)}",
+                            )
+                        } else if (co.estRiseC >= 0.8 && co.recommendedPullTempC != null) {
+                            Text(
+                                text = "Pull at ${formatTargetTemperature(co.recommendedPullTempC, unit)} → est. ${formatTargetTemperature(probe.target_temp_c ?: co.estPeakTempC, unit)} peak",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ThermIqColors.TealText,
+                            )
+                        }
+                    }
+
+                    // F4: USDA Pasteurization Meter
+                    insights.pasteurization?.takeIf { onHeat }?.let { past ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = past.standardLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ThermIqColors.TextSecondary,
+                            )
+                            Text(
+                                text = if (past.pasteurized) "100% Safe" else "${past.percent.toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (past.pasteurized) ThermIqColors.TealText else ThermIqColors.CoreWarm,
+                            )
+                        }
+                    }
+
+                    // F5: BBQ Stall Detector
+                    insights.stall?.takeIf { it.active }?.let { stall ->
+                        val saved = stall.timeSavedMin?.let { " (wrapping saves ~${formatMinutesCompact(it)})" }.orEmpty()
+                        BannerCard(ThermIqColors.AmberBg, ThermIqColors.AmberBorder, ThermIqColors.AmberText, "Stall detected · Consider wrapping$saved")
+                    }
+
+                    // F10: Custom Milestones Checklist
+                    if (probe.milestones.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            probe.milestones.forEach { ms ->
+                                val tag = when (ms.kind) {
+                                    "temp_c" -> formatTargetTemperature(ms.value, unit)
+                                    "elapsed_minutes" -> "@${ms.value.toInt()}m"
+                                    else -> "q${ms.value.toInt()}m"
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .background(ThermIqColors.Background, RoundedCornerShape(999.dp))
+                                        .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        text = "${ms.label} ($tag)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ThermIqColors.TextSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(

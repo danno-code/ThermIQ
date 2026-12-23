@@ -11,14 +11,19 @@ from alerts import (
     alerts_router,
     evaluate_cook_alert_frame,
 )
-from telemetry import Probe, SensorReading, TelemetrySnapshot
+from telemetry import CookMilestone, Probe, SensorReading, TelemetrySnapshot
 
 
 def _make_snapshot(
     now: datetime,
     *,
     core_c: float | None = 60.0,
+    ambient_c: float | None = None,
+    soc_c: float | None = None,
     target_c: float | None = 76.67,
+    min_ambient_c: float | None = None,
+    max_ambient_c: float | None = None,
+    milestones: list[CookMilestone] | None = None,
     started_at: datetime | None = None,
     resting_started_at: datetime | None = None,
     quality: str = "valid",
@@ -40,6 +45,36 @@ def _make_snapshot(
                 simulated=False,
             )
         )
+    if ambient_c is not None:
+        readings.append(
+            SensorReading(
+                device_id="ble-relay",
+                probe_id="probe-1",
+                sensor_id="probe-1/ambient",
+                sensor_type="ambient",
+                temperature_c=ambient_c,
+                measured_at=measured_at or now,
+                received_at=now,
+                source="ble",
+                quality="valid",
+                simulated=False,
+            )
+        )
+    if soc_c is not None:
+        readings.append(
+            SensorReading(
+                device_id="ble-relay",
+                probe_id="probe-1",
+                sensor_id="probe-1/soc_temperature",
+                sensor_type="device_diagnostic",
+                temperature_c=soc_c,
+                measured_at=measured_at or now,
+                received_at=now,
+                source="ble",
+                quality="valid",
+                simulated=False,
+            )
+        )
     return TelemetrySnapshot(
         source="ble",
         device_id="ble-relay",
@@ -50,6 +85,9 @@ def _make_snapshot(
                 name="Probe 1",
                 food_type="chicken_breast",
                 target_temp_c=target_c,
+                min_ambient_c=min_ambient_c,
+                max_ambient_c=max_ambient_c,
+                milestones=milestones or [],
                 prediction_started_at=started_at,
                 resting_started_at=resting_started_at,
             )
@@ -257,3 +295,142 @@ class CookAlertStreamTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(hit_evts), 1)
         self.assertEqual(hit_evts[0]["kind"], "target_reached")
+
+    def test_soc_overheat_warn_critical_and_hysteresis(self):
+        t0 = datetime(2026, 12, 23, 12, 0, 0, tzinfo=UTC)
+        tracker = AlertTracker()
+
+        # Works even when probe is NOT On heat.
+        _, ev_ok = evaluate_cook_alert_frame(_make_snapshot(t0, soc_c=72.0), t0, "F", tracker)
+        self.assertEqual(ev_ok, [])
+
+        _, ev_warn = evaluate_cook_alert_frame(
+            _make_snapshot(t0 + timedelta(seconds=10), soc_c=87.0), t0 + timedelta(seconds=10), "F", tracker
+        )
+        self.assertEqual([e["kind"] for e in ev_warn], ["probe_overheat"])
+        self.assertIn("handle hot", ev_warn[0]["title"])
+
+        # Same level does not spam.
+        _, ev_dup = evaluate_cook_alert_frame(
+            _make_snapshot(t0 + timedelta(seconds=20), soc_c=89.0), t0 + timedelta(seconds=20), "F", tracker
+        )
+        self.assertEqual(ev_dup, [])
+
+        # Escalates to critical >= 95C.
+        _, ev_crit = evaluate_cook_alert_frame(
+            _make_snapshot(t0 + timedelta(seconds=30), soc_c=96.0), t0 + timedelta(seconds=30), "F", tracker
+        )
+        self.assertEqual([e["kind"] for e in ev_crit], ["probe_overheat"])
+        self.assertIn("CRITICAL", ev_crit[0]["title"])
+
+        # Drops below 80C resets hysteresis so future overheat warns again.
+        evaluate_cook_alert_frame(
+            _make_snapshot(t0 + timedelta(seconds=40), soc_c=75.0), t0 + timedelta(seconds=40), "F", tracker
+        )
+        _, ev_again = evaluate_cook_alert_frame(
+            _make_snapshot(t0 + timedelta(seconds=50), soc_c=86.0), t0 + timedelta(seconds=50), "F", tracker
+        )
+        self.assertEqual([e["kind"] for e in ev_again], ["probe_overheat"])
+
+    def test_ambient_guardrails_respect_hold_delays_and_preheat(self):
+        t0 = datetime(2026, 12, 23, 13, 0, 0, tzinfo=UTC)
+        started = t0 - timedelta(seconds=30)
+        tracker = AlertTracker()
+
+        # First pass inside band arms guardrails.
+        status, ev0 = evaluate_cook_alert_frame(
+            _make_snapshot(
+                t0, core_c=30.0, ambient_c=115.0, min_ambient_c=100.0, max_ambient_c=140.0, started_at=started
+            ),
+            t0, "F", tracker,
+        )
+        self.assertEqual(ev0, [])
+        self.assertEqual(status["active_probes"][0]["ambient_temp_c"], 115.0)
+
+        # Low ambient hold (75s): brief dip does not alert.
+        dip_at = t0 + timedelta(seconds=10)
+        _, ev_dip = evaluate_cook_alert_frame(
+            _make_snapshot(
+                dip_at, core_c=31.0, ambient_c=90.0, min_ambient_c=100.0, max_ambient_c=140.0, started_at=started
+            ),
+            dip_at, "F", tracker,
+        )
+        self.assertEqual(ev_dip, [])
+        low_fire = dip_at + timedelta(seconds=80)
+        _, ev_low = evaluate_cook_alert_frame(
+            _make_snapshot(
+                low_fire, core_c=32.0, ambient_c=90.0, min_ambient_c=100.0, max_ambient_c=140.0, started_at=started
+            ),
+            low_fire, "F", tracker,
+        )
+        self.assertEqual([e["kind"] for e in ev_low], ["ambient_low"])
+
+        # High flare-up hold (30s).
+        spike_at = low_fire + timedelta(seconds=10)
+        evaluate_cook_alert_frame(
+            _make_snapshot(
+                spike_at, core_c=33.0, ambient_c=155.0, min_ambient_c=100.0, max_ambient_c=140.0, started_at=started
+            ),
+            spike_at, "F", tracker,
+        )
+        _, ev_high = evaluate_cook_alert_frame(
+            _make_snapshot(
+                spike_at + timedelta(seconds=35),
+                core_c=34.0, ambient_c=155.0, min_ambient_c=100.0, max_ambient_c=140.0, started_at=started,
+            ),
+            spike_at + timedelta(seconds=35), "F", tracker,
+        )
+        self.assertEqual([e["kind"] for e in ev_high], ["ambient_high"])
+
+    def test_milestones_and_progress_pct(self):
+        t0 = datetime(2026, 12, 23, 14, 0, 0, tzinfo=UTC)
+        started = t0
+        milestones = [
+            CookMilestone(id="wrap", label="Wrap brisket", kind="temp_c", value=73.9),
+            CookMilestone(id="check", label="Check fire", kind="elapsed_minutes", value=20),
+            CookMilestone(id="spritz", label="Spritz", kind="repeat_minutes", value=30),
+        ]
+        tracker = AlertTracker()
+
+        status0, ev0 = evaluate_cook_alert_frame(
+            _make_snapshot(t0, core_c=20.0, target_c=95.0, milestones=milestones, started_at=started),
+            t0, "F", tracker,
+        )
+        self.assertEqual(ev0, [])
+        self.assertEqual(status0["active_probes"][0]["progress_pct"], 0)
+
+        # At 21 min & 74.5C -> both 'wrap' and 'check' fire once.
+        t1 = started + timedelta(minutes=21)
+        status1, ev1 = evaluate_cook_alert_frame(
+            _make_snapshot(t1, core_c=74.5, target_c=95.0, milestones=milestones, started_at=started),
+            t1, "F", tracker,
+        )
+        self.assertGreater(status1["active_probes"][0]["progress_pct"], 60)
+        self.assertEqual({e["id"].split(":")[-1] for e in ev1}, {"wrap", "check"})
+
+        # At 31 min -> repeating 'spritz' fires step 1.
+        t2 = started + timedelta(minutes=31)
+        _, ev2 = evaluate_cook_alert_frame(
+            _make_snapshot(t2, core_c=75.0, target_c=95.0, milestones=milestones, started_at=started),
+            t2, "F", tracker,
+        )
+        self.assertEqual(len(ev2), 1)
+        self.assertEqual(ev2[0]["kind"], "milestone_reached")
+        self.assertIn("Spritz", ev2[0]["title"])
+
+        # Duplicate poll at 32 min does not re-fire step 1.
+        t3 = started + timedelta(minutes=32)
+        _, ev3 = evaluate_cook_alert_frame(
+            _make_snapshot(t3, core_c=75.5, target_c=95.0, milestones=milestones, started_at=started),
+            t3, "F", tracker,
+        )
+        self.assertEqual(ev3, [])
+
+        # At 61 min -> repeating 'spritz' fires step 2.
+        t4 = started + timedelta(minutes=61)
+        _, ev4 = evaluate_cook_alert_frame(
+            _make_snapshot(t4, core_c=80.0, target_c=95.0, milestones=milestones, started_at=started),
+            t4, "F", tracker,
+        )
+        self.assertEqual(len(ev4), 1)
+        self.assertTrue(ev4[0]["id"].endswith(":2"))

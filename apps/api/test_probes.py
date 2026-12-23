@@ -72,21 +72,25 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
                     "id": "aa:bb:cc:dd:ee:01", "name": "Probe 1",
                     "food_type": None, "target_temp_c": None, "target_ambient_c": None,
                     "known_thickness_mm": None, "prediction_started_at": None, "resting_started_at": None,
+                    "min_ambient_c": None, "max_ambient_c": None, "milestones": [],
                 },
                 {
                     "id": "aa:bb:cc:dd:ee:02", "name": "Probe 2",
                     "food_type": None, "target_temp_c": None, "target_ambient_c": None,
                     "known_thickness_mm": None, "prediction_started_at": None, "resting_started_at": None,
+                    "min_ambient_c": None, "max_ambient_c": None, "milestones": [],
                 },
                 {
                     "id": "aa:bb:cc:dd:ee:03", "name": "Probe 3",
                     "food_type": None, "target_temp_c": None, "target_ambient_c": None,
                     "known_thickness_mm": None, "prediction_started_at": None, "resting_started_at": None,
+                    "min_ambient_c": None, "max_ambient_c": None, "milestones": [],
                 },
                 {
                     "id": "00:11:22:33:44:55", "name": "00:11:22:33:44:55",
                     "food_type": None, "target_temp_c": None, "target_ambient_c": None,
                     "known_thickness_mm": None, "prediction_started_at": None, "resting_started_at": None,
+                    "min_ambient_c": None, "max_ambient_c": None, "milestones": [],
                 },
             ])
             # Stable reading probe_id values remain untouched.
@@ -124,7 +128,26 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
             bad_thick = await client.put("/api/v1/probes/aa:bb:cc:dd:ee:02/prediction", json={"known_thickness_mm": 2.0})
             self.assertEqual(bad_thick.status_code, 422)
 
-            # Set food_type, target, cooker ambient, and pre-cook known_thickness_mm on probe 2 without disturbing order.
+            # Reject invalid ambient bounds and duplicate milestone IDs.
+            self.assertEqual((await client.put(
+                "/api/v1/probes/aa:bb:cc:dd:ee:02/prediction",
+                json={"min_ambient_c": 150.0, "max_ambient_c": 120.0},
+            )).status_code, 422)
+            self.assertEqual((await client.put(
+                "/api/v1/probes/aa:bb:cc:dd:ee:02/prediction",
+                json={"milestones": [
+                    {"id": "m1", "label": "Wrap", "kind": "temp_c", "value": 73.9},
+                    {"id": "m1", "label": "Dup", "kind": "elapsed_minutes", "value": 45},
+                ]},
+            )).status_code, 422)
+            self.assertEqual((await client.put(
+                "/api/v1/probes/aa:bb:cc:dd:ee:02/prediction",
+                json={"milestones": [
+                    {"id": "m1", "label": "Bad time", "kind": "elapsed_minutes", "value": 0},
+                ]},
+            )).status_code, 422)
+
+            # Set food_type, target, cooker ambient, guardrails, milestones, and pre-cook known_thickness_mm.
             updated = await client.put(
                 "/api/v1/probes/aa:bb:cc:dd:ee:02/prediction",
                 json={
@@ -132,6 +155,12 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
                     "target_temp_c": 51.67,
                     "target_ambient_c": 204.44,
                     "known_thickness_mm": 25.4,
+                    "min_ambient_c": 100.0,
+                    "max_ambient_c": 230.0,
+                    "milestones": [
+                        {"id": "flip", "label": "Flip", "kind": "elapsed_minutes", "value": 10},
+                        {"id": "glaze", "label": "Glaze", "kind": "temp_c", "value": 45.0},
+                    ],
                 },
             )
             self.assertEqual(updated.status_code, 200)
@@ -143,6 +172,12 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
                 "known_thickness_mm": 25.4,
                 "started_at": None,
                 "resting_started_at": None,
+                "min_ambient_c": 100.0,
+                "max_ambient_c": 230.0,
+                "milestones": [
+                    {"id": "flip", "label": "Flip", "kind": "elapsed_minutes", "value": 10.0},
+                    {"id": "glaze", "label": "Glaze", "kind": "temp_c", "value": 45.0},
+                ],
             })
 
             # Mark probe 2 as placed on heat; food_type, target_temp_c, target_ambient_c, and known_thickness_mm stay intact.
@@ -206,7 +241,7 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
             # Re-enter resting and confirm clearing started_at clears both started_at and resting_started_at.
             await client.put("/api/v1/probes/aa:bb:cc:dd:ee:02/prediction", json={"rest_now": True})
 
-            # Reset everything back to defaults (general, N/A, Auto, cleared start) -> row cleaned up.
+            # Reset everything back to defaults (general, N/A, Auto, cleared start, guardrails, milestones) -> row cleaned up.
             cleared = await client.put(
                 "/api/v1/probes/aa:bb:cc:dd:ee:02/prediction",
                 json={
@@ -214,6 +249,9 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
                     "target_temp_c": None,
                     "target_ambient_c": None,
                     "known_thickness_mm": None,
+                    "min_ambient_c": None,
+                    "max_ambient_c": None,
+                    "milestones": [],
                     "started_at": None,
                 },
             )
@@ -226,6 +264,9 @@ class ProbePreferencesTests(IsolatedAsyncioTestCase):
                 "known_thickness_mm": None,
                 "started_at": None,
                 "resting_started_at": None,
+                "min_ambient_c": None,
+                "max_ambient_c": None,
+                "milestones": [],
             })
             predictions = (await client.get("/api/v1/probes/predictions")).json()
             self.assertNotIn("aa:bb:cc:dd:ee:02", predictions)

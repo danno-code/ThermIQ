@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#18222E"/>
+      <stop offset="100%" stop-color="#0E141B"/>
+    </linearGradient>
+    <linearGradient id="shaft" x1="1" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#66E0CA"/>
+      <stop offset="100%" stop-color="#FFBF85"/>
+    </linearGradient>
+  </defs>
+  <rect width="108" height="108" rx="22" fill="url(#bg)"/>
+  <path d="M20 74 Q42 72 56 54 T88 34" fill="none" stroke="#3F786D" stroke-width="2.8" stroke-dasharray="3 3" stroke-linecap="round"/>
+  <path d="M72 24 L84 36 L77 43 L65 31 Z" fill="#66E0CA"/>
+  <path d="M68.5 34.5 L73.5 39.5 L34 79 L26 82 L29 74 Z" fill="url(#shaft)"/>
+  <circle cx="61" cy="47" r="2.3" fill="#121820"/>
+  <circle cx="53" cy="55" r="2.3" fill="#121820"/>
+  <circle cx="45" cy="63" r="2.3" fill="#121820"/>
+  <circle cx="37" cy="71" r="2.5" fill="#121820"/>
+  <path d="M79 20 A12 12 0 0 1 88 29" fill="none" stroke="#9FF4E3" stroke-width="2.3" stroke-linecap="round"/>
+  <path d="M83 15 A18 18 0 0 1 93 25" fill="none" stroke="#66E0CA" stroke-opacity="0.65" stroke-width="2" stroke-linecap="round"/>
+</svg>

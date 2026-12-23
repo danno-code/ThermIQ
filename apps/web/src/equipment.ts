@@ -1,4 +1,4 @@
-export type Point = { x_mm: number; y_mm: number; angle_deg: number }
+export type Point = { x_mm: number; y_mm: number; z_mm?: number; angle_deg: number }
 export type Food = Point & { id: string; name: string; width_mm: number; depth_mm: number }
 export type Probe = Point & { probe_id: string; insertion_mm: number }
 export type Layout = {

@@ -3,11 +3,18 @@ import { createRoot } from 'react-dom/client'
 import { batteryStatus, formatTemperature, type Reading, type Snapshot, type Unit } from './telemetry.ts'
 import { recordSnapshot, type HistoryWindowId } from './history.ts'
 import {
-  createCookAlertTracker, dispatchBrowserNotification, evaluateCookAlerts,
+  createCookAlertTracker, dispatchBrowserNotification, evaluateCookAlerts, evaluateExtraCookAlerts,
   playAlertChime, unlockAndRequestAlertPermissions, type CookAlertEvent,
 } from './alerts.ts'
+import {
+  buildRadialCrossSection, computeCarryoverAdvice, computePasteurizationProgress,
+  detectEvaporativeStall, evaluateProbeHandleHeat, extractCoreSamplesForProbe,
+  type ProbeCookInsights,
+} from './cookIntelligence.ts'
 import type { ProbePrediction } from './prediction.ts'
 import BluetoothScan from './BluetoothScan.tsx'
+import PartyBoard, { PartyQrModal } from './PartyBoard.tsx'
+import ProbeCrossSection from './ProbeCrossSection.tsx'
 import ProbePredictionControl, { type ProbePredictionPayload } from './ProbePredictionControl.tsx'
 import ProbeSensorModal from './ProbeSensorModal.tsx'
 import ProbeSettings from './ProbeSettings.tsx'
@@ -65,7 +72,41 @@ function App() {
   const [activeSensorPlotProbeId, setActiveSensorPlotProbeId] = useState<string | null>(null)
   const [chartWindowId, setChartWindowId] = useState<HistoryWindowId>('10m')
   const [activeAlerts, setActiveAlerts] = useState<CookAlertEvent[]>([])
+  const [partyMode, setPartyMode] = useState<boolean>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('view') === 'party'
+    } catch {
+      return false
+    }
+  })
+  const [showPartyShare, setShowPartyShare] = useState(false)
+  const [tabletMode, setTabletMode] = useState(false)
   const alertTrackerRef = useRef(createCookAlertTracker())
+
+  useEffect(() => {
+    if (!tabletMode || typeof navigator === 'undefined' || !('wakeLock' in navigator)) return
+    let sentinel: { release: () => Promise<void> } | null = null
+    let cancelled = false
+    const acquire = async () => {
+      try {
+        const wl = await (navigator as unknown as { wakeLock: { request: (t: string) => Promise<{ release: () => Promise<void> }> } }).wakeLock.request('screen')
+        if (cancelled) await wl.release()
+        else sentinel = wl
+      } catch {
+        // Wake lock unsupported or denied in this context
+      }
+    }
+    void acquire()
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void acquire()
+    }
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      cancelled = true
+      document.removeEventListener('visibilitychange', onVis)
+      void sentinel?.release()
+    }
+  }, [tabletMode])
 
   const handlePredictionsChange = useCallback((next: Record<string, ProbePrediction>) => {
     setPredictions(next)
@@ -74,18 +115,21 @@ function App() {
   useEffect(() => {
     if (!alertsEnabled) return
     const list = Object.values(predictions)
-    if (list.length === 0) return
-    const fired = evaluateCookAlerts(list, alertTrackerRef.current, Date.now(), unit)
+    const now = Date.now()
+    const predEvents = list.length > 0 ? evaluateCookAlerts(list, alertTrackerRef.current, now, unit) : []
+    const extraEvents = state.status === 'ready'
+      ? evaluateExtraCookAlerts(state.snapshot, alertTrackerRef.current, now, unit)
+      : []
+    const fired = [...predEvents, ...extraEvents]
     if (fired.length === 0) return
-    // Play highest-priority chime once per batch
-    const priorityOrder = ['target_reached', 'probe_offline', 'heads_up'] as const
+    const priorityOrder = ['probe_overheat', 'ambient_high', 'target_reached', 'ambient_low', 'probe_offline', 'heads_up', 'milestone_reached'] as const
     const topKind = priorityOrder.find((k) => fired.some((e) => e.kind === k)) ?? fired[0].kind
     playAlertChime(topKind)
     for (const evt of fired) {
       dispatchBrowserNotification(evt)
     }
     setActiveAlerts((prev) => [...fired, ...prev.filter((p) => !fired.some((f) => f.id === p.id))].slice(0, 6))
-  }, [alertsEnabled, predictions, unit])
+  }, [alertsEnabled, predictions, state, unit])
 
   function toggleAlerts() {
     const next = !alertsEnabled
@@ -275,11 +319,41 @@ function App() {
       : snapshot?.active_relay_role === 'travel' ? 'Bluetooth relay · Travel'
         : 'Bluetooth relay'
 
+  const partyShareUrl = typeof window !== 'undefined'
+    ? `${window.location.origin}/?view=party`
+    : 'http://thermiq.example.net:8081/?view=party'
+
   return (
-    <main>
+    <main className={tabletMode ? 'tablet-mode' : undefined}>
       <header className="topbar">
         <strong>Therm<span>IQ</span></strong>
         <div className="topbar-controls">
+          <button
+            type="button"
+            className="alerts-toggle"
+            aria-pressed={partyMode}
+            title="Toggle guest-friendly Party Board view"
+            onClick={() => setPartyMode((v) => !v)}
+          >
+            Party
+          </button>
+          <button
+            type="button"
+            className="alerts-toggle"
+            title="Show scannable QR code for the Party Board"
+            onClick={() => setShowPartyShare(true)}
+          >
+            QR
+          </button>
+          <button
+            type="button"
+            className="alerts-toggle"
+            aria-pressed={tabletMode}
+            title="Enlarge probe readouts and keep the screen awake on kitchen tablets"
+            onClick={() => setTabletMode((v) => !v)}
+          >
+            Tablet {tabletMode ? 'On' : 'Off'}
+          </button>
           <button
             type="button"
             className="alerts-toggle"
@@ -329,6 +403,16 @@ function App() {
           ))}
         </section>
       )}
+      {partyMode ? (
+        <PartyBoard
+          snapshot={snapshot}
+          predictions={predictions}
+          unit={unit}
+          onExit={() => setPartyMode(false)}
+          onOpenShare={() => setShowPartyShare(true)}
+        />
+      ) : (
+        <>
       {access === 'viewer' && <p className="readonly-banner" role="status">
         <span aria-hidden="true">🔒 </span><strong>Read only</strong> · You can view live readings and the active cook.
       </p>}
@@ -353,7 +437,56 @@ function App() {
                 const core = readings.find((reading) => reading.sensor_type === 'food_core')
                 const ambient = readings.find((reading) => reading.sensor_type === 'ambient')
                 const shaft = readings.filter((reading) => reading.sensor_type === 'internal_shaft')
+                const soc = readings.find((reading) => reading.sensor_type === 'device_diagnostic')
                 const battery = batteryStatus(readings.find((reading) => reading.sensor_type === 'battery'))
+                const pred = predictions[probe.id]
+                const startedMs = probe.prediction_started_at ? Date.parse(probe.prediction_started_at) : null
+                const restingMs = probe.resting_started_at ? Date.parse(probe.resting_started_at) : null
+                const isResting = Boolean(probe.resting_started_at) || pred?.state === 'resting'
+                const coreVal = core?.quality === 'valid' ? core.temperature_c : null
+                const ambVal = ambient?.quality === 'valid' ? ambient.temperature_c : null
+                const shaftStatuses = pred?.shaftSensors ?? shaft.map((r, i) => ({
+                  index: r.sensor_index ?? i,
+                  tempC: r.quality === 'valid' ? r.temperature_c : null,
+                  zone: (r.quality !== 'valid' || r.temperature_c == null ? 'missing' : (ambVal != null && Math.abs(ambVal - r.temperature_c) < 12 ? 'exposed' : 'submerged')) as 'missing' | 'exposed' | 'submerged',
+                }))
+                const coreSamples = extractCoreSamplesForProbe(history, probe.id, Number.isFinite(startedMs) ? startedMs : null)
+                const insights: ProbeCookInsights = {
+                  handleHeat: evaluateProbeHandleHeat(soc),
+                  carryover: startedMs !== null && Number.isFinite(startedMs)
+                    ? computeCarryoverAdvice({
+                      isResting,
+                      coreC: coreVal,
+                      targetTempC: probe.target_temp_c ?? null,
+                      shaftSensors: shaftStatuses,
+                      coreSamples,
+                      restingStartedAtMs: restingMs !== null && Number.isFinite(restingMs) ? restingMs : null,
+                      knownThicknessMm: probe.known_thickness_mm ?? null,
+                      estimatedThicknessMm: pred?.thicknessEstimate?.thicknessMm ?? null,
+                    })
+                    : null,
+                  pasteurization: startedMs !== null && Number.isFinite(startedMs)
+                    ? computePasteurizationProgress(probe.food_type, probe.target_temp_c ?? null, coreSamples)
+                    : null,
+                  stall: detectEvaporativeStall({
+                    foodType: probe.food_type,
+                    targetTempC: probe.target_temp_c ?? null,
+                    isResting,
+                    startedAtMs: startedMs !== null && Number.isFinite(startedMs) ? startedMs : null,
+                    coreC: coreVal,
+                    ambientC: ambVal,
+                    coreSamples,
+                    predictedRemainingMs: pred?.remainingMs ?? null,
+                  }),
+                  crossSection: buildRadialCrossSection({
+                    coreC: coreVal,
+                    shaftSensors: shaftStatuses,
+                    ambientC: ambVal,
+                    knownThicknessMm: probe.known_thickness_mm ?? null,
+                    estimatedThicknessMm: pred?.thicknessEstimate?.thicknessMm ?? null,
+                    submergedShaftCount: pred?.submergedShaftCount ?? shaftStatuses.filter((s) => s.zone === 'submerged').length,
+                  }),
+                }
                 return (
                   <article key={probe.id}>
                     <div className="probe-header">
@@ -379,6 +512,15 @@ function App() {
                         )}
                       </div>
                     </div>
+                    {insights.handleHeat && insights.handleHeat.level !== 'normal' && (
+                      <div className={`handle-heat-banner heat-${insights.handleHeat.level}`} role="alert">
+                        {insights.handleHeat.level === 'critical'
+                          ? `CRITICAL handle temp: ${formatTemperature(insights.handleHeat.tempC, unit)} — pull from flame!`
+                          : insights.handleHeat.level === 'warning'
+                            ? `Handle hot: ${formatTemperature(insights.handleHeat.tempC, unit)}`
+                            : `Handle warm: ${formatTemperature(insights.handleHeat.tempC, unit)}`}
+                      </div>
+                    )}
                     <dl>
                       <div className="core"><dt>Food core</dt><dd>{temperature(core, unit)}</dd></div>
                       <div><dt>Ambient</dt><dd>{temperature(ambient, unit)}</dd></div>
@@ -389,11 +531,13 @@ function App() {
                         </div>
                       ))}
                     </dl>
+                    <ProbeCrossSection section={insights.crossSection} unit={unit} />
                     <ProbePredictionControl
                       probe={probe}
                       unit={unit}
                       readOnly={access !== 'owner'}
-                      prediction={predictions[probe.id]}
+                      prediction={pred}
+                      insights={insights}
                       probeCount={snapshot.probes.length}
                       onUpdate={updateProbePrediction}
                       onUpdateAllCooker={snapshot.probes.length > 1 ? updateAllProbesCookerTemp : undefined}
@@ -447,6 +591,14 @@ function App() {
         <EquipmentEditor probeIds={snapshot?.probes.map((probe) => probe.id) ?? []} probeNames={probeNames} profiles={profiles}
           onSaved={(profile) => setProfiles((current) => [profile, ...current.filter((item) => item.id !== profile.id)])} />
       </>}
+        </>
+      )}
+      {showPartyShare && (
+        <PartyQrModal
+          shareUrl={partyShareUrl}
+          onClose={() => setShowPartyShare(false)}
+        />
+      )}
     </main>
   )
 }

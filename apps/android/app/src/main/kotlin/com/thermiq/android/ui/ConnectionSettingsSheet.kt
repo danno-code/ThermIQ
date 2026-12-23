@@ -47,7 +47,9 @@ fun ConnectionSettingsSheet(
     onDebugModeChange: (Boolean) -> Unit,
     onEnableEyeChartModesChange: (Boolean) -> Unit,
     onAlertsEnabledChange: (Boolean) -> Unit,
+    onKeepScreenAwakeChange: (Boolean) -> Unit,
     onOpenTravelProvisioning: () -> Unit,
+    onOpenPartyShare: () -> Unit,
     onSave: (internalHostsText: String, externalUrl: String) -> Unit,
     onResetDefaults: () -> Unit,
 ) {
@@ -164,6 +166,61 @@ fun ConnectionSettingsSheet(
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text(
+                        text = "Keep screen awake (Tablet mode)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ThermIqColors.TextPrimary,
+                    )
+                    Text(
+                        text = "Prevent the display from dimming when using a kitchen tablet or phone stand",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ThermIqColors.TextSecondary,
+                    )
+                }
+                Switch(
+                    checked = config.keepScreenAwake,
+                    onCheckedChange = onKeepScreenAwakeChange,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ThermIqColors.Background, RoundedCornerShape(10.dp))
+                    .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Party Board QR Share",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ThermIqColors.TextPrimary,
+                    )
+                    Text(
+                        text = "Show a scannable QR code for guests to follow live temps & ETAs",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ThermIqColors.TextSecondary,
+                    )
+                }
+                OutlinedButton(onClick = onOpenPartyShare) {
+                    Text("QR Code")
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ThermIqColors.Background, RoundedCornerShape(10.dp))
+                    .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
                         text = "Travel Relay Wi-Fi Setup",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -242,6 +299,61 @@ fun ConnectionSettingsSheet(
 
             if ((config.debugMode || isDisconnected) && latestAttempts.isNotEmpty()) {
                 Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ThermIqColors.Background, RoundedCornerShape(10.dp))
+                    .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Keep screen awake (Tablet mode)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ThermIqColors.TextPrimary,
+                    )
+                    Text(
+                        text = "Prevent the display from dimming when using a kitchen tablet or phone stand",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ThermIqColors.TextSecondary,
+                    )
+                }
+                Switch(
+                    checked = config.keepScreenAwake,
+                    onCheckedChange = onKeepScreenAwakeChange,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ThermIqColors.Background, RoundedCornerShape(10.dp))
+                    .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Party Board QR Share",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ThermIqColors.TextPrimary,
+                    )
+                    Text(
+                        text = "Show a scannable QR code for guests to follow live temps & ETAs",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ThermIqColors.TextSecondary,
+                    )
+                }
+                OutlinedButton(onClick = onOpenPartyShare) {
+                    Text("QR Code")
+                }
+            }
+
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(ThermIqColors.Background, RoundedCornerShape(10.dp))

@@ -8,6 +8,7 @@ import com.thermiq.android.alerts.CookAlertEvent
 import com.thermiq.android.data.EndpointConfig
 import com.thermiq.android.data.EndpointSettingsRepository
 import com.thermiq.android.model.ChartMode
+import com.thermiq.android.model.CookMilestoneDto
 import com.thermiq.android.model.CookSessionDto
 import com.thermiq.android.model.HistoryWindowOption
 import com.thermiq.android.model.ProbePreferenceDto
@@ -229,6 +230,12 @@ class ThermIqViewModel(
         _uiState.update { it.copy(endpointConfig = updated) }
     }
 
+    fun setKeepScreenAwake(enabled: Boolean) {
+        val updated = _uiState.value.endpointConfig.copy(keepScreenAwake = enabled)
+        settingsRepository.save(updated)
+        _uiState.update { it.copy(endpointConfig = updated) }
+    }
+
     fun toggleProbeCollapsed(probeId: String) {
         val current = _uiState.value.endpointConfig.collapsedProbeIds
         val next = if (probeId in current) current - probeId else current + probeId
@@ -438,6 +445,9 @@ class ThermIqViewModel(
         targetTempC: Double?,
         targetAmbientC: Double?,
         applyCookerToAll: Boolean,
+        minAmbientC: Double? = null,
+        maxAmbientC: Double? = null,
+        milestones: List<CookMilestoneDto>? = null,
     ) {
         val otherProbeIds = if (applyCookerToAll) {
             _uiState.value.snapshot?.probes
@@ -463,6 +473,12 @@ class ThermIqViewModel(
                     targetTempC = targetTempC,
                     setTargetAmbientC = true,
                     targetAmbientC = targetAmbientC,
+                    setMinAmbientC = true,
+                    minAmbientC = minAmbientC,
+                    setMaxAmbientC = true,
+                    maxAmbientC = maxAmbientC,
+                    setMilestones = milestones != null,
+                    milestones = milestones.orEmpty(),
                 ),
             )
             if (otherProbeIds.isNotEmpty()) {

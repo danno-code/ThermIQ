@@ -28,8 +28,14 @@ export default function ChamberPlan({ layout, selection, onSelect, onPosition, p
           <button type="button" key={item.id} className="food-marker"
             aria-pressed={selection?.kind === 'food' && selection.index === index}
             onPointerDown={(event) => event.stopPropagation()}
-            onClick={() => onSelect({ kind: 'food', index })} style={style}>{item.name}</button>
-        ) : <span key={item.id} className="food-marker saved-food" style={style}>{item.name}</span>
+            onClick={() => onSelect({ kind: 'food', index })} style={style}>
+            {item.name}{(item.z_mm ?? 0) > 0 ? ` +${Math.round(item.z_mm!)}mm` : ''}
+          </button>
+        ) : (
+          <span key={item.id} className="food-marker saved-food" style={style}>
+            {item.name}{(item.z_mm ?? 0) > 0 ? ` +${Math.round(item.z_mm!)}mm` : ''}
+          </span>
+        )
       })}
       {layout.probes.map((probe, index) => (
         <div className="probe-marker" key={probe.probe_id} style={{
