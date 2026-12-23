@@ -16,6 +16,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from starlette.concurrency import run_in_threadpool
 
 from alerts import alerts_router
+from app_updates import app_updates_router
 from cook_lifecycle import CookLifecycleMonitor
 from cook_reports import cook_reports_router
 from debug_log import RawTelemetryLogger, default_raw_log_path, parse_debug_flags
@@ -120,6 +121,7 @@ def create_app(
     app.include_router(probes_router(probes))
     app.include_router(cook_reports_router(sessions.path))
     app.include_router(alerts_router(latest_snapshot))
+    app.include_router(app_updates_router())
     token = os.getenv("THERMIQ_RELAY_TOKEN", "").encode()
     store = None
     simulator = None

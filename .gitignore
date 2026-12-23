@@ -27,5 +27,8 @@ apps/android/build/
 apps/android/app/build/
 apps/android/.idea/
 apps/android/local.properties
+apps/android/keystore/
+*.jks
+*.keystore
 *.apk
 *.aab

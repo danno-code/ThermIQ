@@ -34,6 +34,21 @@ val defaultExternalUrl = localProps.getProperty("thermiq.externalUrl")
     ?.takeIf { it.isNotEmpty() }
     ?: "http://thermiq.example.net:8081"
 
+val appUpdateSecret = localProps.getProperty("thermiq.updateSecret")
+    ?.trim()
+    .orEmpty()
+
+val releaseKeystorePath = localProps.getProperty("thermiq.keystorePath")?.trim().orEmpty()
+val releaseKeystorePassword = localProps.getProperty("thermiq.keystorePassword")?.trim().orEmpty()
+val releaseKeyAlias = localProps.getProperty("thermiq.keyAlias")?.trim().orEmpty()
+val releaseKeyPassword = localProps.getProperty("thermiq.keyPassword")?.trim().orEmpty()
+val releaseKeystoreFile = releaseKeystorePath.takeIf { it.isNotEmpty() }?.let { rootProject.file(it) }
+val hasReleaseSigning = releaseKeystoreFile != null &&
+    releaseKeystoreFile.exists() &&
+    releaseKeystorePassword.isNotEmpty() &&
+    releaseKeyAlias.isNotEmpty() &&
+    releaseKeyPassword.isNotEmpty()
+
 android {
     namespace = "com.thermiq.android"
     compileSdk = 37
@@ -42,16 +57,34 @@ android {
         applicationId = "com.thermiq.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         buildConfigField("String", "DEFAULT_INTERNAL_HOSTS", buildConfigString(defaultInternalHosts))
         buildConfigField("String", "DEFAULT_EXTERNAL_URL", buildConfigString(defaultExternalUrl))
+        buildConfigField("String", "APP_UPDATE_SECRET", buildConfigString(appUpdateSecret))
+    }
+
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

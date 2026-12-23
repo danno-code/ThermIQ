@@ -25,6 +25,9 @@ import com.thermiq.android.model.hasStartedOnHeat
 import com.thermiq.android.ui.DashboardScreen
 import com.thermiq.android.ui.ThermIqViewModel
 import com.thermiq.android.ui.theme.ThermIqTheme
+import com.thermiq.android.update.AppUpdateClient
+import com.thermiq.android.update.AppUpdateInstaller
+import com.thermiq.android.update.AppUpdateUiState
 import com.thermiq.android.widget.ThermIqCookWidgetProvider
 
 class MainActivity : ComponentActivity() {
@@ -32,12 +35,21 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         CookNotificationHelper.ensureChannels(applicationContext)
+        AppUpdateInstaller.cleanupOldApks(applicationContext, BuildConfig.VERSION_CODE)
         val settingsStore = SharedPreferencesEndpointStore(applicationContext)
+        val appUpdateClient = AppUpdateClient(
+            updateSecret = BuildConfig.APP_UPDATE_SECRET,
+            currentVersionCode = BuildConfig.VERSION_CODE,
+            updatesDirProvider = { AppUpdateInstaller.updatesDir(applicationContext) },
+        )
 
         setContent {
             ThermIqTheme {
                 val vm: ThermIqViewModel = viewModel(
-                    factory = ThermIqViewModel.factory(settingsRepository = settingsStore),
+                    factory = ThermIqViewModel.factory(
+                        settingsRepository = settingsStore,
+                        appUpdateClient = appUpdateClient,
+                    ),
                 )
                 val uiState by vm.uiState.collectAsStateWithLifecycle()
                 val lifecycleOwner = LocalLifecycleOwner.current
@@ -63,6 +75,13 @@ class MainActivity : ComponentActivity() {
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
                             Lifecycle.Event.ON_START -> vm.setForegroundActive(true)
+                            Lifecycle.Event.ON_RESUME -> {
+                                if (vm.uiState.value.appUpdateState is AppUpdateUiState.AwaitingInstallPermission &&
+                                    AppUpdateInstaller.canInstallPackages(this@MainActivity)
+                                ) {
+                                    vm.onInstallPermissionGranted()
+                                }
+                            }
                             Lifecycle.Event.ON_STOP -> vm.setForegroundActive(false)
                             else -> Unit
                         }
@@ -99,6 +118,20 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // Launch Android PackageInstaller when a verified APK update is ready.
+                val updateState = uiState.appUpdateState
+                LaunchedEffect(updateState) {
+                    if (updateState is AppUpdateUiState.ReadyToInstall) {
+                        if (AppUpdateInstaller.canInstallPackages(this@MainActivity)) {
+                            AppUpdateInstaller.launchPackageInstaller(this@MainActivity, updateState.apkFile)
+                            vm.onInstallIntentLaunched()
+                        } else {
+                            vm.onNeedsInstallPermission()
+                            AppUpdateInstaller.openUnknownSourcesSettings(this@MainActivity)
+                        }
+                    }
+                }
+
                 DashboardScreen(
                     state = uiState,
                     onUnitChange = vm::setUnit,
@@ -111,6 +144,9 @@ class MainActivity : ComponentActivity() {
                     onAlertsEnabledChange = vm::setAlertsEnabled,
                     onKeepScreenAwakeChange = vm::setKeepScreenAwake,
                     onDismissAlert = vm::dismissAlert,
+                    onCheckForUpdate = { vm.checkForAppUpdate(manual = true) },
+                    onDownloadUpdate = vm::downloadAndInstallAppUpdate,
+                    onDismissUpdateBanner = vm::dismissAppUpdateBanner,
                     onEnsureShaftHistory = vm::requestShaftHistoryWindow,
                     onStartAllOnHeat = vm::startAllProbesOnHeat,
                     onReconnect = vm::reconnectNow,

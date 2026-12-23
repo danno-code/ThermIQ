@@ -34,6 +34,8 @@ import com.thermiq.android.prediction.ProbePrediction
 import com.thermiq.android.prediction.computePredictionHistorySeconds
 import com.thermiq.android.prediction.computePredictionWindow
 import com.thermiq.android.prediction.predictProbe
+import com.thermiq.android.update.AppUpdateClient
+import com.thermiq.android.update.AppUpdateUiState
 import kotlin.math.max
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -88,6 +90,8 @@ data class DashboardUiState(
     val actionFeedback: String? = null,
     val isActionBusy: Boolean = false,
     val activeAlerts: List<CookAlertEvent> = emptyList(),
+    val appUpdateState: AppUpdateUiState = AppUpdateUiState.Idle,
+    val appUpdateConfigured: Boolean = false,
 ) {
     val connectedServer: ConnectedServer?
         get() = (connectionState as? ConnectionUiState.Connected)?.server
@@ -132,22 +136,27 @@ class ThermIqViewModel(
     private val apiClient: ThermIqApiClient,
     private val timing: TimingConfig = TimingConfig(),
     autoStart: Boolean = true,
+    private val appUpdateClient: AppUpdateClient = AppUpdateClient(),
 ) : ViewModel() {
     private val initialConfig = settingsRepository.load()
     private val _uiState = MutableStateFlow(
         DashboardUiState(
             endpointConfig = initialConfig,
             defaultConfig = settingsRepository.defaults(),
+            appUpdateConfigured = appUpdateClient.isConfigured,
         ),
     )
     val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
 
     private var monitorJob: Job? = null
     private var historyFetchJob: Job? = null
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
     private var isForegroundActive: Boolean = true
     private var consecutiveFailures = 0
     private var pollCounter = 0
     private var lastUpgradeProbeElapsedMs = 0L
+    private var lastUpdateCheckElapsedMs = 0L
 
     private var fetchedBaseUrl: String? = null
     private var fetchedFeedKey: String? = null
@@ -340,6 +349,170 @@ class ThermIqViewModel(
     fun dismissAlert(alertId: String) {
         _uiState.update { state ->
             state.copy(activeAlerts = state.activeAlerts.filterNot { it.id == alertId })
+        }
+    }
+
+    fun checkForAppUpdate(manual: Boolean = false) {
+        if (!appUpdateClient.isConfigured) {
+            if (manual) {
+                _uiState.update {
+                    it.copy(appUpdateState = AppUpdateUiState.Error("App updates are not configured in this build."))
+                }
+            }
+            return
+        }
+        val server = _uiState.value.connectedServer
+        if (server == null) {
+            if (manual) {
+                _uiState.update {
+                    it.copy(appUpdateState = AppUpdateUiState.Error("Connect to your ThermIQ server to check for updates."))
+                }
+            }
+            return
+        }
+        val currentState = _uiState.value.appUpdateState
+        if (currentState is AppUpdateUiState.Downloading || currentState is AppUpdateUiState.Checking) {
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        if (!manual && lastUpdateCheckElapsedMs > 0L && nowMs - lastUpdateCheckElapsedMs < UPDATE_CHECK_INTERVAL_MS) {
+            return
+        }
+        lastUpdateCheckElapsedMs = nowMs
+        updateCheckJob?.cancel()
+        updateCheckJob = viewModelScope.launch {
+            if (manual || currentState is AppUpdateUiState.Idle || currentState is AppUpdateUiState.UpToDate) {
+                _uiState.update { it.copy(appUpdateState = AppUpdateUiState.Checking) }
+            }
+            try {
+                val manifest = appUpdateClient.checkForUpdate(server.baseUrl)
+                if (manifest != null) {
+                    val prevDismissed = (currentState as? AppUpdateUiState.Available)
+                        ?.takeIf { !manual && it.manifest.version_code == manifest.version_code }
+                        ?.dismissed ?: false
+                    _uiState.update {
+                        it.copy(
+                            appUpdateState = AppUpdateUiState.Available(
+                                manifest = manifest,
+                                dismissed = prevDismissed,
+                            ),
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(appUpdateState = AppUpdateUiState.UpToDate(checkedAtMs = System.currentTimeMillis()))
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (manual) {
+                    _uiState.update {
+                        it.copy(
+                            appUpdateState = AppUpdateUiState.Error(
+                                message = error.message ?: "Update check failed.",
+                            ),
+                        )
+                    }
+                } else if (currentState is AppUpdateUiState.Checking) {
+                    _uiState.update { it.copy(appUpdateState = AppUpdateUiState.Idle) }
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallAppUpdate() {
+        val server = _uiState.value.connectedServer ?: run {
+            _uiState.update {
+                it.copy(appUpdateState = AppUpdateUiState.Error("Connect to your ThermIQ server to download updates."))
+            }
+            return
+        }
+        val manifest = when (val st = _uiState.value.appUpdateState) {
+            is AppUpdateUiState.Available -> st.manifest
+            is AppUpdateUiState.Error -> st.manifest
+            is AppUpdateUiState.AwaitingInstallPermission -> {
+                _uiState.update {
+                    it.copy(appUpdateState = AppUpdateUiState.ReadyToInstall(st.manifest, st.apkFile))
+                }
+                return
+            }
+            else -> null
+        } ?: return
+
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(appUpdateState = AppUpdateUiState.Downloading(manifest = manifest, progressPct = 0))
+            }
+            try {
+                val apkFile = appUpdateClient.downloadUpdate(server.baseUrl, manifest) { pct ->
+                    _uiState.update { state ->
+                        if (state.appUpdateState is AppUpdateUiState.Downloading) {
+                            state.copy(appUpdateState = AppUpdateUiState.Downloading(manifest = manifest, progressPct = pct))
+                        } else {
+                            state
+                        }
+                    }
+                }
+                _uiState.update {
+                    it.copy(appUpdateState = AppUpdateUiState.ReadyToInstall(manifest = manifest, apkFile = apkFile))
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _uiState.update {
+                    it.copy(
+                        appUpdateState = AppUpdateUiState.Error(
+                            message = error.message ?: "Update download failed.",
+                            manifest = manifest,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissAppUpdateBanner() {
+        _uiState.update { state ->
+            when (val st = state.appUpdateState) {
+                is AppUpdateUiState.Available -> state.copy(appUpdateState = st.copy(dismissed = true))
+                is AppUpdateUiState.Error -> state.copy(appUpdateState = AppUpdateUiState.Idle)
+                else -> state
+            }
+        }
+    }
+
+    fun onNeedsInstallPermission() {
+        _uiState.update { state ->
+            val st = state.appUpdateState
+            if (st is AppUpdateUiState.ReadyToInstall) {
+                state.copy(appUpdateState = AppUpdateUiState.AwaitingInstallPermission(st.manifest, st.apkFile))
+            } else {
+                state
+            }
+        }
+    }
+
+    fun onInstallPermissionGranted() {
+        _uiState.update { state ->
+            val st = state.appUpdateState
+            if (st is AppUpdateUiState.AwaitingInstallPermission) {
+                state.copy(appUpdateState = AppUpdateUiState.ReadyToInstall(st.manifest, st.apkFile))
+            } else {
+                state
+            }
+        }
+    }
+
+    fun onInstallIntentLaunched() {
+        _uiState.update { state ->
+            val st = state.appUpdateState
+            if (st is AppUpdateUiState.ReadyToInstall) {
+                state.copy(appUpdateState = AppUpdateUiState.Available(manifest = st.manifest, dismissed = true))
+            } else {
+                state
+            }
         }
     }
 
@@ -888,6 +1061,9 @@ class ThermIqViewModel(
                     )
                 }
                 pollOnce(result.server)
+                if (appUpdateClient.isConfigured) {
+                    checkForAppUpdate(manual = false)
+                }
                 result.server
             }
             is DiscoveryResult.Unreachable -> {
@@ -965,10 +1141,13 @@ class ThermIqViewModel(
     }
 
     companion object {
+        private const val UPDATE_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
+
         fun factory(
             settingsRepository: EndpointSettingsRepository,
             discoveryClient: ServerDiscoveryClient = ServerDiscoveryClient(),
             apiClient: ThermIqApiClient = ThermIqApiClient(),
+            appUpdateClient: AppUpdateClient = AppUpdateClient(),
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -976,6 +1155,7 @@ class ThermIqViewModel(
                     settingsRepository = settingsRepository,
                     discoveryClient = discoveryClient,
                     apiClient = apiClient,
+                    appUpdateClient = appUpdateClient,
                 ) as T
             }
         }

@@ -10,6 +10,8 @@ services:
       THERMIQ_SESSION_DB: /data/sessions.sqlite3
       THERMIQ_DEBUG: ${THERMIQ_DEBUG:-}
       THERMIQ_RAW_LOG_PATH: /logs/raw_telemetry.jsonl
+      THERMIQ_UPDATE_SECRET: ${THERMIQ_UPDATE_SECRET:-}
+      THERMIQ_UPDATE_DIR: ${THERMIQ_UPDATE_DIR:-/data/app_updates}
     volumes:
       - relay-data:/data
       - ./logs:/logs

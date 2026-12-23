@@ -30,12 +30,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.thermiq.android.BuildConfig
 import com.thermiq.android.data.EndpointConfig
 import com.thermiq.android.network.AttemptOutcome
 import com.thermiq.android.network.CandidateAttempt
 import com.thermiq.android.network.ConnectionTier
 import com.thermiq.android.network.EndpointNormalizer
 import com.thermiq.android.ui.theme.ThermIqColors
+import com.thermiq.android.update.AppUpdateUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -43,11 +45,15 @@ fun ConnectionSettingsSheet(
     config: EndpointConfig,
     isDisconnected: Boolean,
     latestAttempts: List<CandidateAttempt>,
+    appUpdateState: AppUpdateUiState = AppUpdateUiState.Idle,
+    appUpdateConfigured: Boolean = false,
     onDismiss: () -> Unit,
     onDebugModeChange: (Boolean) -> Unit,
     onEnableEyeChartModesChange: (Boolean) -> Unit,
     onAlertsEnabledChange: (Boolean) -> Unit,
     onKeepScreenAwakeChange: (Boolean) -> Unit,
+    onCheckForUpdate: () -> Unit = {},
+    onDownloadUpdate: () -> Unit = {},
     onOpenTravelProvisioning: () -> Unit,
     onOpenPartyShare: () -> Unit,
     onSave: (internalHostsText: String, externalUrl: String) -> Unit,
@@ -237,6 +243,77 @@ fun ConnectionSettingsSheet(
                 }
             }
 
+            // App updates card (self-hosted RPi updates-only feed)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ThermIqColors.Background, RoundedCornerShape(10.dp))
+                    .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "App updates",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ThermIqColors.TextPrimary,
+                        )
+                        Text(
+                            text = "Installed: v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ThermIqColors.TextSecondary,
+                        )
+                    }
+                    when (appUpdateState) {
+                        is AppUpdateUiState.Available -> Button(onClick = onDownloadUpdate) {
+                            Text("Update v${appUpdateState.manifest.version_name}")
+                        }
+                        is AppUpdateUiState.Checking -> OutlinedButton(onClick = {}, enabled = false) {
+                            Text("Checking…")
+                        }
+                        is AppUpdateUiState.Downloading -> OutlinedButton(onClick = {}, enabled = false) {
+                            Text("${appUpdateState.progressPct}%")
+                        }
+                        is AppUpdateUiState.AwaitingInstallPermission -> Button(onClick = onDownloadUpdate) {
+                            Text("Install")
+                        }
+                        else -> OutlinedButton(
+                            onClick = onCheckForUpdate,
+                            enabled = appUpdateConfigured,
+                        ) {
+                            Text("Check")
+                        }
+                    }
+                }
+                val detailText = when {
+                    !appUpdateConfigured -> "Self-hosted updater secret not configured in this build."
+                    appUpdateState is AppUpdateUiState.Available ->
+                        appUpdateState.manifest.release_notes.ifBlank {
+                            "Signed update v${appUpdateState.manifest.version_name} is ready from your RPi."
+                        }
+                    appUpdateState is AppUpdateUiState.UpToDate -> "You are up to date."
+                    appUpdateState is AppUpdateUiState.Downloading ->
+                        "Downloading & verifying SHA-256… ${appUpdateState.progressPct}%"
+                    appUpdateState is AppUpdateUiState.AwaitingInstallPermission ->
+                        "Enable 'Install unknown apps' for ThermIQ, then tap Install."
+                    appUpdateState is AppUpdateUiState.Error -> appUpdateState.message
+                    else -> null
+                }
+                if (detailText != null) {
+                    Text(
+                        text = detailText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (appUpdateState is AppUpdateUiState.Error) ThermIqColors.ErrorText else ThermIqColors.TextMuted,
+                    )
+                }
+            }
+
             HorizontalDivider(color = ThermIqColors.BorderSubtle)
 
             Text(
@@ -298,89 +375,7 @@ fun ConnectionSettingsSheet(
             }
 
             if ((config.debugMode || isDisconnected) && latestAttempts.isNotEmpty()) {
-                Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(ThermIqColors.Background, RoundedCornerShape(10.dp))
-                    .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(
-                        text = "Keep screen awake (Tablet mode)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = ThermIqColors.TextPrimary,
-                    )
-                    Text(
-                        text = "Prevent the display from dimming when using a kitchen tablet or phone stand",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ThermIqColors.TextSecondary,
-                    )
-                }
-                Switch(
-                    checked = config.keepScreenAwake,
-                    onCheckedChange = onKeepScreenAwakeChange,
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(ThermIqColors.Background, RoundedCornerShape(10.dp))
-                    .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(
-                        text = "Party Board QR Share",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = ThermIqColors.TextPrimary,
-                    )
-                    Text(
-                        text = "Show a scannable QR code for guests to follow live temps & ETAs",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ThermIqColors.TextSecondary,
-                    )
-                }
-                OutlinedButton(onClick = onOpenPartyShare) {
-                    Text("QR Code")
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(ThermIqColors.Background, RoundedCornerShape(10.dp))
-                    .border(1.dp, ThermIqColors.BorderSubtle, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(
-                        text = "Travel Relay Wi-Fi Setup",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = ThermIqColors.TextPrimary,
-                    )
-                    Text(
-                        text = "Send 2.4 GHz Wi-Fi credentials to your AtomS3 travel relay over Bluetooth",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ThermIqColors.TextSecondary,
-                    )
-                }
-                OutlinedButton(onClick = onOpenTravelProvisioning) {
-                    Text("Configure")
-                }
-            }
-
-            HorizontalDivider(color = ThermIqColors.BorderSubtle)
+                HorizontalDivider(color = ThermIqColors.BorderSubtle)
                 Text(
                     text = "Latest discovery scan",
                     style = MaterialTheme.typography.titleSmall,

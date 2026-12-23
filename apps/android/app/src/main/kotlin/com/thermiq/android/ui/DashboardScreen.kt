@@ -1,5 +1,6 @@
 package com.thermiq.android.ui
 
+import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,6 +45,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -90,6 +92,22 @@ import com.thermiq.android.prediction.ProbePrediction
 import com.thermiq.android.prediction.ProbePredictionStatus
 import com.thermiq.android.prediction.formatPredictionSummary
 import com.thermiq.android.ui.theme.ThermIqColors
+import com.thermiq.android.update.AppUpdateUiState
+
+internal fun computeProbeGridColumns(
+    screenWidthDp: Int,
+    smallestScreenWidthDp: Int,
+    isLandscape: Boolean,
+    probeCount: Int,
+): Int {
+    if (probeCount <= 1) return 1
+    val maxColumns = when {
+        smallestScreenWidthDp >= 600 && isLandscape && screenWidthDp >= 840 -> 4
+        screenWidthDp >= 600 -> 2
+        else -> 1
+    }
+    return minOf(maxColumns, probeCount)
+}
 
 @Composable
 fun DashboardScreen(
@@ -104,6 +122,9 @@ fun DashboardScreen(
     onAlertsEnabledChange: (Boolean) -> Unit,
     onKeepScreenAwakeChange: (Boolean) -> Unit,
     onDismissAlert: (String) -> Unit,
+    onCheckForUpdate: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onDismissUpdateBanner: () -> Unit,
     onEnsureShaftHistory: (Int) -> Unit,
     onStartAllOnHeat: () -> Unit,
     onReconnect: () -> Unit,
@@ -139,7 +160,8 @@ fun DashboardScreen(
     var sensorPlotProbeId by remember { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val view = LocalView.current
-    val isTablet = LocalConfiguration.current.screenWidthDp >= 600
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     LaunchedEffect(state.endpointConfig.keepScreenAwake) {
         view.keepScreenOn = state.endpointConfig.keepScreenAwake
@@ -179,6 +201,75 @@ fun DashboardScreen(
                     onReconnect = onReconnect,
                     onOpenSettings = { showSettings = true },
                 )
+            }
+
+            // Self-hosted OTA app update banner (non-intrusive; never auto-restarts mid-cook)
+            when (val updateState = state.appUpdateState) {
+                is AppUpdateUiState.Available -> if (!updateState.dismissed) {
+                    item {
+                        AppUpdateBannerCard(
+                            title = "Update available: v${updateState.manifest.version_name}",
+                            body = updateState.manifest.release_notes.ifBlank {
+                                "Download and install the latest signed ThermIQ build from your server."
+                            },
+                            primaryLabel = "Update",
+                            onPrimary = onDownloadUpdate,
+                            onDismiss = onDismissUpdateBanner,
+                        )
+                    }
+                }
+                is AppUpdateUiState.Downloading -> {
+                    item {
+                        Surface(
+                            color = ThermIqColors.TealContainer,
+                            border = BorderStroke(1.dp, ThermIqColors.TealBorder),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "Downloading v${updateState.manifest.version_name}… ${updateState.progressPct}%",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = ThermIqColors.TealText,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                LinearProgressIndicator(
+                                    progress = { updateState.progressPct / 100f },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = ThermIqColors.Teal,
+                                    trackColor = ThermIqColors.Background,
+                                )
+                            }
+                        }
+                    }
+                }
+                is AppUpdateUiState.AwaitingInstallPermission -> {
+                    item {
+                        AppUpdateBannerCard(
+                            title = "Allow installs to finish v${updateState.manifest.version_name}",
+                            body = "Enable 'Install unknown apps' for ThermIQ, then return here to complete the update.",
+                            primaryLabel = "Install",
+                            onPrimary = onDownloadUpdate,
+                            onDismiss = null,
+                        )
+                    }
+                }
+                is AppUpdateUiState.Error -> {
+                    item {
+                        AppUpdateBannerCard(
+                            title = "Update error",
+                            body = updateState.message,
+                            primaryLabel = if (updateState.manifest != null) "Retry" else "Check again",
+                            onPrimary = if (updateState.manifest != null) onDownloadUpdate else onCheckForUpdate,
+                            onDismiss = onDismissUpdateBanner,
+                            isError = true,
+                        )
+                    }
+                }
+                else -> Unit
             }
 
             // In-app cook alerts (mirrored from foreground prediction and SSE background service)
@@ -383,18 +474,24 @@ fun DashboardScreen(
                         }
                     }
 
-                    if (isTablet && snapshot.probes.size > 1) {
-                        val pairs = snapshot.probes.withIndex().toList().chunked(2)
-                        pairs.forEachIndexed { rowIdx, pair ->
-                            item(key = "probe_row_$rowIdx") {
+                    val columns = computeProbeGridColumns(
+                        screenWidthDp = configuration.screenWidthDp,
+                        smallestScreenWidthDp = configuration.smallestScreenWidthDp,
+                        isLandscape = isLandscape,
+                        probeCount = snapshot.probes.size,
+                    )
+                    if (columns > 1) {
+                        val rows = snapshot.probes.withIndex().toList().chunked(columns)
+                        rows.forEachIndexed { rowIdx, rowItems ->
+                            item(key = "probe_row_${columns}_$rowIdx") {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    pair.forEach { (idx, probe) ->
+                                    rowItems.forEach { (idx, probe) ->
                                         renderProbe(idx, probe, Modifier.weight(1f))
                                     }
-                                    if (pair.size == 1) {
+                                    repeat(columns - rowItems.size) {
                                         Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
@@ -462,11 +559,15 @@ fun DashboardScreen(
             config = state.endpointConfig,
             isDisconnected = state.connectionState is ConnectionUiState.Disconnected,
             latestAttempts = state.latestAttempts,
+            appUpdateState = state.appUpdateState,
+            appUpdateConfigured = state.appUpdateConfigured,
             onDismiss = { showSettings = false },
             onDebugModeChange = onDebugModeChange,
             onEnableEyeChartModesChange = onEnableEyeChartModesChange,
             onAlertsEnabledChange = onAlertsEnabledChange,
             onKeepScreenAwakeChange = onKeepScreenAwakeChange,
+            onCheckForUpdate = onCheckForUpdate,
+            onDownloadUpdate = onDownloadUpdate,
             onOpenTravelProvisioning = {
                 showSettings = false
                 showTravelProvisioning = true
@@ -759,6 +860,61 @@ private data class Quad(
     val third: Color,
     val fourth: Color,
 )
+
+@Composable
+private fun AppUpdateBannerCard(
+    title: String,
+    body: String,
+    primaryLabel: String,
+    onPrimary: () -> Unit,
+    onDismiss: (() -> Unit)?,
+    isError: Boolean = false,
+) {
+    val bg = if (isError) ThermIqColors.ErrorBg else ThermIqColors.TealContainer
+    val border = if (isError) ThermIqColors.ErrorBorder else ThermIqColors.TealBorder
+    val textColor = if (isError) ThermIqColors.ErrorText else ThermIqColors.TealText
+    Surface(
+        color = bg,
+        border = BorderStroke(1.dp, border),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = textColor,
+                )
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = textColor.copy(alpha = 0.9f),
+                )
+            }
+            if (onDismiss != null) {
+                TextButton(onClick = onDismiss) {
+                    Text("Later", color = textColor.copy(alpha = 0.85f))
+                }
+            }
+            Button(
+                onClick = onPrimary,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isError) ThermIqColors.ErrorBorder else ThermIqColors.Teal,
+                    contentColor = ThermIqColors.Background,
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(primaryLabel, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
 
 @Composable
 private fun BannerCard(
@@ -1156,9 +1312,10 @@ private fun ProbeCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = ThermIqColors.TextSecondary,
                         )
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
                                 text = "Target: ${formatTargetTemperature(probe.target_temp_c, unit)}",
