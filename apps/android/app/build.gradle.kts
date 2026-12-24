@@ -57,8 +57,8 @@ android {
         applicationId = "com.thermiq.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.2.2"
+        versionCode = 5
+        versionName = "0.2.3"
 
         buildConfigField("String", "DEFAULT_INTERNAL_HOSTS", buildConfigString(defaultInternalHosts))
         buildConfigField("String", "DEFAULT_EXTERNAL_URL", buildConfigString(defaultExternalUrl))
